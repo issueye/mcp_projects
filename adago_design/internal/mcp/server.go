@@ -50,7 +50,8 @@ func NewServer(d Deps) *server.MCPServer {
 			"需要限制整块画布的比例时用 project_canvas（16:9 / 9:16 / 4:3 / 自定义宽高）→ "+
 			"③ design_systems / design_tokens / design_components / design_search 查阅规范 → "+
 			"④ design_preview（组件组合，需带 artboard）或 design_screen（login/settings/feed/profile 整页）摆上画布 → "+
-			"⑤ design_audit 走查（体系级：字体授权、图标一致性、尺寸规范；传 node_id 可走查单个已生成节点的外链/图标/尺寸契约）→ canvas_arrange 排版 → "+
+			"⑤ design_audit 走查（体系级：字体授权、图标一致性、尺寸规范；传 node_id 可走查单个已生成节点的外链/图标/尺寸契约）→ "+
+			"排版（canvas_arrange 自动网格；canvas_layout 按二维矩阵编码精确摆放，同 token 跨格=跨行跨列，只写矩阵不用算坐标）→ "+
 			"canvas_screenshot 回看 → canvas_export 导出独立 HTML。"+
 			"体系本身可管理（停用/新增/编辑/移除）用 design_system_manage；停用后目录与预览不再出现它。"+
 			"图标库可管理、可设计：design_icon_manage 的 design 动作把 24 网格几何文档渲染成确定性 SVG（也能从已有 SVG 反推），"+
@@ -153,8 +154,17 @@ func registerTools(server *server.MCPServer, d Deps) {
 
 	registerMCPTool(server, &Tool{
 		Name:        "canvas_arrange",
-		Description: "把画布节点自动排版成整齐网格（按体系分组排序），适合多体系对比场景。",
+		Description: "把画布节点自动排版成整齐网格（按体系分组排序），适合多体系对比场景；需要精确控制「谁挨着谁」时改用 canvas_layout。",
 	}, arrangeTool(d))
+
+	registerMCPTool(server, &Tool{
+		Name: "canvas_layout",
+		Description: "按二维矩阵编码重排画稿：格子写节点引用（节点 ID / 1 起序号 / 标题 / aliases 别名），" +
+			"同一 token 连续填满矩形即跨行跨列（类似 CSS grid-template-areas），空位写 - 或 0。" +
+			"引擎按节点真实尺寸推导列宽行高，Agent 只决定「谁挨着谁」、不用算坐标；未被引用的节点原地不动，" +
+			"分组框（canvas_group 建的框）自动跟随成员重算。先传 dry_run=true 可只拿坐标不落库。" +
+			"matrix 可传二维数组、行数组或多行文本（空白或 | 分列，含空格的标题加双引号）。",
+	}, layoutTool(d))
 
 	registerMCPTool(server, &Tool{
 		Name:        "canvas_restore",

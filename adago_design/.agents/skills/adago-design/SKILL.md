@@ -22,6 +22,9 @@ Element Plus、Ant Design、TDesign、Material 3 八套体系，用真实 HTML+C
    `project` 过滤；一个项目一块画布。
 5. **图标只用 SVG 库**。禁止 emoji 与 `▾ › ✕ ◉` 等字符当图标；字体只用
    `design_fonts` 中 `Commercial=true` 的条目。
+6. **排版写矩阵，不手算坐标**。多张稿的摆放用 `canvas_layout`：行 × 列的格子
+   只回答「谁挨着谁、谁跨几格」，列宽/行高/间距由引擎按节点真实尺寸推导。
+   不要连续 `canvas_move` 试坐标。
 
 ## 标准工作流
 
@@ -33,8 +36,8 @@ project_list / project_create          # 先拿到 project
           ├─ design_screen             # 整页模板预览（默认摆上画布）
           ├─ design_compare            # 两套体系 Token 对比
           └─ design_audit              # 规范走查
-              └─ canvas_list / canvas_arrange / canvas_screenshot
-                  └─ canvas_export     # 导出独立 HTML
+          └─ canvas_list / canvas_layout / canvas_arrange / canvas_screenshot
+              └─ canvas_export     # 导出独立 HTML
 ```
 
 首次进入一个项目时，建议顺序：
@@ -46,7 +49,8 @@ project_list / project_create          # 先拿到 project
    `design_components`。
 4. `design_preview` 或 `design_screen`：带 `project`、`system`、`theme`、
    `artboard`；默认 `add_to_canvas=true`。
-5. `canvas_screenshot` 回看，`canvas_arrange` 排版，最后 `canvas_export`。
+5. `canvas_screenshot` 回看；多张稿按意图摆放用 `canvas_layout`（矩阵编码），
+   只需「按体系聚合的整齐网格」时用 `canvas_arrange`；最后 `canvas_export`。
 
 ## 工具速查
 
@@ -97,12 +101,41 @@ project_list / project_create          # 先拿到 project
 | `canvas_clear` | 清空项目（可恢复） | `project`、`confirm=true` |
 | `canvas_undo` / `canvas_redo` | 撤销/重做内容操作 | — |
 | `canvas_arrange` | 网格排版（体系分组优先） | `project`、`columns` |
+| `canvas_layout` | **二维矩阵排版**（跨格/自动列宽行高/dry_run） | `matrix`、`project`、`aliases`、`gap`、`align`、`origin_x/y`、`dry_run` |
 | `canvas_restore` | 恢复最近一次 clear | — |
 | `canvas_export` | 导出项目画布 HTML | `project`、`title` |
 | `canvas_connect` | 节点间连线 | `from`、`to`、`label` |
 | `canvas_group` | 分组框 | `title`、`node_ids[]`、`padding` |
 | `canvas_screenshot` | 画布/节点截图 | `node_id`、`scale` |
 | `canvas_url` | 画布地址与节点数 | — |
+
+## 矩阵排版（canvas_layout：只写矩阵，不写坐标）
+
+多张稿的摆放用一张行 × 列的矩阵表达意图，列宽/行高/间距由引擎按节点真实尺寸
+推导，所以**不要**先读尺寸再连调 `canvas_move`。
+
+```text
+matrix = "登录页 登录页 详情
+          说明   说明   详情"
+```
+
+- **格子内容** = 节点引用：`aliases` 别名 → 节点 ID（`design_preview` / `canvas_add`
+  返回的 `node_id`）→ 标题（唯一匹配，重名报 `matrix_ambiguous`）→ 创建序号
+  （从 1 开始，含分组框）。空位写 `-` / `0` / `.`；二维数组里可以直接写数字序号
+  （`1` 与 `1.0` 等价）。
+- **同 token 连续填满矩形 = 跨行跨列**；只想放一格就只写一次。L 形/对角线重复报
+  `matrix_span`。
+- **三种写法**：二维数组 `[["a","a","b"]]`；行数组 `["a a b","c c b"]`；多行文本
+  （空白或 `|` 分列，含空格的标题加双引号）。
+- **默认值**：`gap=48`、`align=start`；`origin_x/y` 省略时沿用被引用节点的最小 X/Y。
+- **未引用节点原地不动**（与新区域重叠时 result 的 `warnings` 会提示）；`canvas_group`
+  建的分组框按成员新包围盒自动重算（`refit_frames=false` 可关闭）。
+- **先试排**：`dry_run=true` 返回将排成的坐标；核对后去掉 `dry_run` 再调用一次。
+  整次排版只压一条历史，`canvas_undo` 可整体回滚。
+- 一次只作用于一个项目；画布上跨多个项目时省略 `project` 会报 `project_required`。
+
+示意调用：`matrix="首页 首页 设置\n空态 空态 设置"`，必要时给
+`aliases={"首页":"n-…","设置":"n-…"}` 用短名字代替长 ID。
 
 ## 关键约束与坑
 
@@ -134,6 +167,11 @@ project_list / project_create          # 先拿到 project
 | `confirm_required` | 清空未确认 | 显式传 `confirm=true` |
 | `capture_timeout` | 画布页未响应截图 | 打开 `canvas_url` 后重试 |
 | `artboard_unavailable` | 进程未注入画板解析器 | 用正常 `serve`/`mcp` 启动 |
+| `matrix_empty` / `matrix_parse` | 矩阵为空或写法无法解析 | 至少 1 行 1 列；三种写法见上节 |
+| `matrix_span` | 同 token 的格子不是矩形 | 跨格要把矩形填满；单格只写一次 |
+| `matrix_ref` / `matrix_ambiguous` | token 找不到 / 标题重名 | 错误文案会列现有节点，改 ID 或 `aliases` |
+| `matrix_duplicate` | 同一节点被两个 token 引用 | 每张稿只出现一次（跨格用同 token） |
+| `empty_project` | 项目里还没有画稿 | 先 `design_preview` / `design_screen` / `canvas_add` |
 
 画布打不开或截图一直超时：先 `canvas_url` 拿地址，用原生窗口/系统浏览器打开；
 仍不行再看 adago-design 日志（`<data>/adago-design.log`）。

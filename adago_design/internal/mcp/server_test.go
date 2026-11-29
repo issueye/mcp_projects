@@ -120,7 +120,7 @@ func TestToolsListed(t *testing.T) {
 		"canvas_move": false, "canvas_remove": false, "canvas_clear": false,
 		"canvas_screenshot": false, "canvas_url": false,
 		"design_compare": false, "design_screen": false, "design_search": false,
-		"canvas_arrange": false, "canvas_restore": false, "canvas_export": false,
+		"canvas_arrange": false, "canvas_layout": false, "canvas_restore": false, "canvas_export": false,
 		"design_logo": false,
 	}
 	for _, tool := range tools.Tools {
@@ -143,8 +143,8 @@ func TestEveryToolHasGeneratedSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(tools.Tools) != 35 {
-		t.Fatalf("工具数 = %d，want 35", len(tools.Tools))
+	if len(tools.Tools) != 36 {
+		t.Fatalf("工具数 = %d，want 36", len(tools.Tools))
 	}
 	for _, tool := range tools.Tools {
 		raw, err := json.Marshal(tool)

@@ -387,6 +387,7 @@ mygo 单实例锁之后运行；命中「无窗口实例」时窗口进故障卡
 | `canvas_list` / `canvas_move` / `canvas_remove` / `canvas_clear` | 画布节点管理 |
 | `canvas_undo` / `canvas_redo` | 撤销 / 重做最近一次画布内容操作（节点增改删、清空、连线；50 步，仅进程内存） |
 | `canvas_arrange` | 节点自动网格排版（体系分组优先） |
+| `canvas_layout` | **按二维矩阵编码排版**：格子写节点 ID / 1 起序号 / 标题 / `aliases` 别名，同 token 连续填满矩形即跨行跨列；列宽行高按节点真实尺寸推导，Agent 不用算坐标。支持 `dry_run`、`gap`、`align`、`origin_x/y`、`refit_frames`（分组框跟随成员） |
 | `canvas_restore` | 恢复最近一次清空（内存快照） |
 | `canvas_export` | 导出整块画布为独立 HTML 文件 |
 | `canvas_connect` | 节点间连线（带标签的贝塞尔曲线，持久化） |
@@ -400,6 +401,9 @@ mygo 单实例锁之后运行；命中「无窗口实例」时窗口进故障卡
 `unknown_icon` / `icon_duplicate` / `icon_builtin_protected` / `invalid_icon` /
 `unknown_artboard` / `unknown_component` / `capture_timeout` / `confirm_required` /
 `bad_request` / `screen_failed` / `compare_failed` / `empty_canvas`。
+矩阵排版另用 `matrix_empty` / `matrix_parse` / `matrix_too_large` / `matrix_span` /
+`matrix_ref` / `matrix_ambiguous` / `matrix_duplicate`（跨多个项目时复用 `project_required`，
+项目没稿时复用 `empty_project`）。
 项目 PDF 端点另用 `empty_project` / `pdf_unavailable` / `pdf_failed`（见上一节）。
 
 ## 接入 ada-go（stdio）
@@ -575,6 +579,34 @@ DSH）。ada-go 侧同一端点写成 `"transport": "http", "url": ".../mcp"` �
 画布纸张（`#canvas-paper`）只作版式参考：**不裁剪、不拦截事件**，节点仍可拖到边界外
 当草稿区。单画布聚焦（双击卡片/项目树子项）时纸张自动隐藏，居中改为对准该节点。
 Agent 修改画布版式后，画布 UI 经 SSE 即时同步（无需手动刷新页面）。
+
+## 矩阵排版（canvas_layout：AI 只写矩阵，不写坐标）
+
+画稿摆放的意图本质是「谁挨着谁、谁跨几格」，不是一串 x/y。`canvas_layout` 让
+Agent 递一张**二维矩阵编码**，引擎按节点真实尺寸推列宽/行高、算间距并落点 ——
+模型不必先读一遍尺寸再逐个心算坐标，也不会因为记错一张稿的宽度导致整行错位。
+
+```text
+matrix = "登录页 登录页 详情
+          说明   说明   详情"
+```
+
+- **格子内容** = 节点引用，按以下顺序解析：`aliases` 别名 → 节点 ID（`n-…`）→
+  标题完全匹配 → 标题唯一包含匹配（多义时报 `matrix_ambiguous`）→ 创建序号
+  （从 1 开始，含分组框）。空位写 `-` / `.` / `0` / 空字符串；二维数组里也可以直接
+  写数字序号（`1` 与 `1.0` 等价），AI 不必把序号再包成字符串。
+- **同 token 连续填满矩形 = 跨行跨列**（类似 CSS `grid-template-areas`）；
+  只想放一格就只写一次。L 形、对角线重复会返回 `matrix_span`。
+- **矩阵写法三种都收**：二维数组 `[["a","a","b"]]`、行数组 `["a a b"]`、
+  多行文本（空白或 `|` 分列，含空格的标题加双引号）。
+- **可选参数**：`gap`（默认 48，0 = 紧贴）、`align`（`start|center|end`）、
+  `origin_x/origin_y`（默认沿用被引用节点的最小 X/Y，排版不会整块飞走）、
+  `refit_frames`（默认 true：未被引用的分组框按成员新包围盒重算，原内边距与
+  标题高度保留）、`dry_run`（只算不落库，先核对坐标）。
+- **未引用节点原地不动**；与新落点重叠时会给出 `warnings` 提示。结果里同时返回逐格
+  坐标、未引用列表、分组框重算列表，整次排版只压一条撤销记录（`canvas_undo` 一键回退）。
+- HTTP 同源等价：`POST /api/layout`，body 为
+  `{project,matrix,aliases?,gap?,align?,origin_x?,origin_y?,refit_frames?,dry_run?}`。
 
 ## 截图原理（无 CDP）
 

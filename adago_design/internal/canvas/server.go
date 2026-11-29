@@ -204,6 +204,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	mux.HandleFunc("POST /api/nodes/clear", s.handleClearNodes)
 	mux.HandleFunc("POST /api/arrange", s.handleArrange)
+	mux.HandleFunc("POST /api/layout", s.handleLayout)
 	mux.HandleFunc("POST /api/projects/separate", s.handleSeparateGroups)
 	mux.HandleFunc("POST /api/undo", s.handleUndo)
 	mux.HandleFunc("POST /api/redo", s.handleRedo)
@@ -782,6 +783,35 @@ func (s *Server) handleArrange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"moved": moved})
+}
+
+// handleLayout 按 Agent 给的二维矩阵编码重排画稿（MCP canvas_layout 的 HTTP 面）。
+//
+// matrix 的写法与 token 解析规则见 internal/canvas/matrix.go；dry_run 只算不落库。
+func (s *Server) handleLayout(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Project     string            `json:"project"`
+		Matrix      Matrix            `json:"matrix"`
+		Aliases     map[string]string `json:"aliases,omitempty"`
+		Gap         *float64          `json:"gap,omitempty"`
+		Align       string            `json:"align,omitempty"`
+		OriginX     *float64          `json:"origin_x,omitempty"`
+		OriginY     *float64          `json:"origin_y,omitempty"`
+		RefitFrames *bool             `json:"refit_frames,omitempty"`
+		DryRun      bool              `json:"dry_run,omitempty"`
+	}
+	if !decodeBody(w, r, &in) {
+		return
+	}
+	res, err := s.store.ApplyGridLayout(in.Project, GridLayoutSpec{
+		Matrix: in.Matrix, Aliases: in.Aliases, Gap: in.Gap, Align: in.Align,
+		OriginX: in.OriginX, OriginY: in.OriginY, RefitFrames: in.RefitFrames, DryRun: in.DryRun,
+	})
+	if err != nil {
+		writeErr(w, statusForProjectErr(err), projectErr(err, in.Project))
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 // handleSeparateGroups 只在项目分组相互遮挡时把它们沿 y 错开，保留组内排版。

@@ -48,6 +48,32 @@ func projectErr(err error, id string) *Error {
 		errors.Is(err, ErrBundleInvalid), errors.Is(err, ErrBundleEmpty):
 		return APIError("bad_bundle", err.Error(),
 			"导入文件应由 adago-design 的「导出项目 / 导出全部项目」生成，且版本不超过当前支持版本")
+	// 矩阵排版：错误信息本身已经带上了可自纠的细节（未知 token 会列出现有节点）
+	case errors.Is(err, ErrMatrixEmpty):
+		return APIError("matrix_empty", err.Error(), "matrix 至少要有 1 行 1 列，且至少引用一个节点")
+	case errors.Is(err, ErrMatrixParse):
+		return APIError("matrix_parse", err.Error(),
+			"matrix 可传二维数组、按行书写的字符串数组，或多行文本（空白/| 分列，含空格的 token 加双引号）")
+	case errors.Is(err, ErrMatrixTooLarge):
+		return APIError("matrix_too_large", err.Error(), "把矩阵拆小，或改用 canvas_arrange 自动网格")
+	case errors.Is(err, ErrMatrixSpan):
+		return APIError("matrix_span", err.Error(),
+			"同一 token 必须连续填满一个矩形区域；只想放一格就只写一次")
+	case errors.Is(err, ErrMatrixRef):
+		return APIError("matrix_ref", err.Error(),
+			"token 可写节点 ID、创建序号（从 1 开始）、标题（唯一匹配）、或 aliases 别名")
+	case errors.Is(err, ErrMatrixAmbiguous):
+		return APIError("matrix_ambiguous", err.Error(), "改用节点 ID 或 aliases 别名，避免标题重名")
+	case errors.Is(err, ErrMatrixDuplicateNode):
+		return APIError("matrix_duplicate", err.Error(), "每张画稿在矩阵里只能出现一次（跨格用同一个 token）")
+	case errors.Is(err, ErrMatrixNoNodes):
+		return APIError("empty_project", err.Error(),
+			"先用 design_preview / design_screen / canvas_add 摆几张稿，再来排版")
+	case errors.Is(err, ErrMatrixProjectRequired):
+		return APIError("project_required", err.Error(),
+			"矩阵排版一次只作用于一个项目：传 project 指定（用 project_list 查看）")
+	case errors.Is(err, ErrMatrixBadSpec):
+		return APIError("bad_request", err.Error(), "gap ≥ 0；align 取 start / center / end")
 	}
 	return APIError("internal", err.Error(), "")
 }
@@ -60,6 +86,16 @@ func statusForProjectErr(err error) int {
 		errors.Is(err, ErrEdgeCrossProject),
 		errors.Is(err, ErrUnknownCanvasRatio),
 		errors.Is(err, ErrCanvasSizeInvalid),
+		errors.Is(err, ErrMatrixEmpty),
+		errors.Is(err, ErrMatrixParse),
+		errors.Is(err, ErrMatrixTooLarge),
+		errors.Is(err, ErrMatrixSpan),
+		errors.Is(err, ErrMatrixRef),
+		errors.Is(err, ErrMatrixAmbiguous),
+		errors.Is(err, ErrMatrixDuplicateNode),
+		errors.Is(err, ErrMatrixNoNodes),
+		errors.Is(err, ErrMatrixProjectRequired),
+		errors.Is(err, ErrMatrixBadSpec),
 		errors.Is(err, ErrBundleFormat),
 		errors.Is(err, ErrBundleVersion),
 		errors.Is(err, ErrBundleInvalid),

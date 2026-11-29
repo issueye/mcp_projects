@@ -7,7 +7,7 @@
 
 | 目录 | Go module | 角色 | MCP 传输 | 工具数 |
 |---|---|---|---|---|
-| `adago_design` | `adagodesign` | 设计体系 + 无限画布 | HTTP `/mcp` + stdio | 35 |
+| `adago_design` | `adagodesign` | 设计体系 + 无限画布 | HTTP `/mcp` + stdio | 36 |
 | `browser_use` | `browseruse` | 桌面浏览器（agent 用） | stdio + HTTP `/mcp` | 25 |
 | `computer_use` | `computeruse` | Windows 桌面操作与蒙板 | stdio + HTTP `/mcp` | 26 |
 | `mem_go` | `mem_go` | 长期记忆（向量库） | stdio | 7 |
@@ -74,7 +74,7 @@
    - browser/computer：用现有 fake app / httptest API 模式。
 5. 若工具数变化，更新本文件、根 README 与模块 README 中的数量/清单。
 
-adago 的 `TestEveryToolHasGeneratedSchema` 会校验 35 个工具都有 object 输入 schema、
+adago 的 `TestEveryToolHasGeneratedSchema` 会校验 36 个工具都有 object 输入 schema、
 output schema 和非空 description；新增工具时同步更新期望数量。
 
 ## 5. 构建与测试

@@ -353,6 +353,7 @@ type Node struct {
 | `DELETE /api/nodes/{id}` | 删除（级联删连线） |
 | `POST /api/nodes/clear` | 清空**指定项目**，`project` 必填 |
 | `POST /api/arrange` | `{group_by:"project"}` 按项目分行重排（全部视图用），返回 `{moved}` |
+| `POST /api/layout` | 二维矩阵排版 `{project?,matrix,aliases?,gap?,align?,origin_x?,origin_y?,refit_frames?,dry_run?}` → `GridLayoutResult`（逐格坐标/未引用/分组框重算）；错误码 `matrix_*` |
 | `POST /api/undo` / `POST /api/redo` | 撤销 / 重做最近一次画布内容操作 → `{done, description, undo_depth, redo_depth}`（历史 50 步，仅进程内存） |
 | `GET /api/events` | SSE 变更推送：连接即推当前 `rev`，此后每次变更推 `change` 事件；15s 心跳 |
 | `POST /api/capture` | 创建截图任务（tool 调用）→ `{taskID}` |
@@ -645,6 +646,41 @@ style-src 'unsafe-inline'; img-src data:; font-src data:`）—— `canvas_add`
 真机验证（2026-11-16）：混排项目 A4 纵向 5 页 616 KB（约 1.7s），桌面项目 A4
 横向 4 页 369 KB；PDF 中文可复制可搜索；空项目 / 只有分组框均 409。
 
+### 4.8 二维矩阵排版（matrix layout，`canvas_layout` / `POST /api/layout`）
+
+**动机**：坐标是画布上最贵的模型输入。让 Agent 自己排一张稿要读尺寸、心算列宽/
+行高、再逐个 `canvas_move`；错一个数就整行错位重来。矩阵排版把「排版意图」
+压缩成行 × 列的表 —— Agent 只决定谁挨着谁、谁跨几格，尺寸推导交给引擎。
+
+**编码**（`internal/canvas/matrix.go`）：
+
+| 维度 | 规则 |
+|---|---|
+| 写法 | 二维数组 `[["a","a","b"]]`（格子可直接写数字序号 `[1,1,2]`，`1`/`1.0` 归一）；行数组 `["a a b","c c b"]`；多行文本（`\n` 分行，空白或竖线分列，含空格 token 用双引号，全角引号等价）。`Matrix.UnmarshalJSON` 三种都收 |
+| 空位 | `""` / `-` / `.` / `_` / `0` / `·`。序号从 1 开始，所以 `0` 可以安全表示空格 |
+| 跨格 | 同一 token 出现在相邻格 → 合并成区域，必须连续填满矩形（CSS `grid-template-areas` 语义）；L 形/对角线重复 → `matrix_span` |
+| token 解析 | `aliases` 别名 → 节点 ID → 标题精确（先大小写敏感、再忽略）→ 标题唯一包含 → 序号（项目内按 `CreatedAt` 升序、含分组框） |
+| 项目 | 一次只排一个项目；`project` 为空且画布上只有一个项目的节点时自动推断，跨多项目 → `project_required` |
+
+**算法**（`Store.ApplyGridLayout`，全程单锁、一次落盘）：
+
+1. 规范化矩阵：短行补空、校验尺寸上限（200 行 / 64 列 / 4000 格）。
+2. 解析每个 token → 区域；同一节点被两个 token 引用 → `matrix_duplicate`。
+3. 列宽/行高：单行/单列区域先定基准；跨格区域按「区域可用宽度 = 列宽和 + 间距 × (span−1)」
+   摊开缺口（迭代到收敛）。**只改坐标，不改节点宽高** —— 预览尺寸是画板契约，
+   改宽高会破版。
+4. 原点：`origin_x/y` 显式优先，否则取被引用节点最小 X/Y（排版不会整块飞走）。
+5. 落点：网格前缀和 + `align`（start/center/end）偏移，坐标保留 2 位小数。
+6. 分组框跟随：未被矩阵引用的 `KindFrame` 按成员新包围盒重算，沿用原框相对成员的
+   外扩量（内边距/标题高度不丢）；嵌套框按 `CreatedAt` 升序处理，父框能看到子框新坐标。
+7. 落库：整次排版压**一条** `undoEntry`（前后副本闭包）；几何完全没变则不写盘、不入历史（幂等）。
+8. `dry_run` 只算不落库，但同样返回逐格坐标与未引用列表，便于 Agent 先核对。
+
+**错误码**：`matrix_empty` / `matrix_parse` / `matrix_too_large` / `matrix_span` /
+`matrix_ref` / `matrix_ambiguous` / `matrix_duplicate`；跨多项目复用
+`project_required`，项目无稿复用 `empty_project`。`matrix_ref` 的错误文案会列出现有节点
+（序号 + 标题 + ID），让模型自纠而不是重试猜。
+
 ## 5. MCP 工具（internal/mcp）
 SDK：`github.com/mark3labs/mcp-go v0.52.0`（与 mem-go 一致）。
 服务器名 `adago-design`；Instructions 指引：先 `design_systems` 再
@@ -672,6 +708,7 @@ SDK：`github.com/mark3labs/mcp-go v0.52.0`（与 mem-go 一致）。
 | `canvas_move` | `id`, `x`, `y` | 更新后节点 |
 | `canvas_remove` | `id` | 删除确认 |
 | `canvas_arrange` | `columns?`（默认 sqrt 取整，1-8） | 按「体系分组→网格」自动排版结果 |
+| `canvas_layout` | `matrix`（二维数组/行数组/多行文本）, `project?`, `aliases?`, `gap?`, `align?`, `origin_x/y?`, `refit_frames?`, `dry_run?` | 二维矩阵排版结果：逐格 token/节点/跨格/坐标、未引用节点、分组框重算 |
 | `canvas_clear` | `confirm=true` | 清空数量（保留内存快照） |
 | `canvas_undo` / `canvas_redo` | — | 撤销 / 重做最近一次画布内容操作（描述 + 剩余深度；无操作返回 `nothing_to_undo|redo`） |
 | `canvas_restore` | — | 恢复最近一次清空的节点 |
@@ -861,3 +898,5 @@ stdio JSON-RPC 走继承管道不受影响）。日志写 `<data>/adago-design.l
   `-browser` 保留旧路径）。✅
 - M4（候选）：minimap、框选批量操作、画布内编辑、演示模式、Markdown 设计文档导出、
   ZIP 导出、Web 字体打包、ada-go 插件化、组件级对比。
+- M5：**画稿矩阵排版**（`canvas_layout` / `POST /api/layout`：二维矩阵编码、
+  同 token 跨格、列宽行高自动推导、`dry_run`、分组框跟随成员重算）。✅

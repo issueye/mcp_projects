@@ -53,6 +53,37 @@ func projectFail[O any](out O, err error, id string) (*CallToolResult, O, error)
 	case errors.Is(err, canvas.ErrArtboardResolver):
 		return failWith(out, "artboard_unavailable", "当前进程没有画板解析器",
 			"这是装配层未注入导致的环境问题（正常 serve/mcp 启动不会出现）")
+	// 矩阵排版：错误文案自带可自纠细节（未知 token 会列出现有节点与序号）
+	case errors.Is(err, canvas.ErrMatrixEmpty):
+		return failWith(out, "matrix_empty", err.Error(),
+			"matrix 至少要有 1 行 1 列，且至少引用一个节点")
+	case errors.Is(err, canvas.ErrMatrixParse):
+		return failWith(out, "matrix_parse", err.Error(),
+			"matrix 可传二维数组、行字符串数组或多行文本（空白或 | 分列，含空格的标题加双引号）")
+	case errors.Is(err, canvas.ErrMatrixTooLarge):
+		return failWith(out, "matrix_too_large", err.Error(),
+			"把矩阵拆小，或改用 canvas_arrange 自动网格")
+	case errors.Is(err, canvas.ErrMatrixSpan):
+		return failWith(out, "matrix_span", err.Error(),
+			"同一 token 必须连续填满一个矩形区域；只想放一格就只写一次")
+	case errors.Is(err, canvas.ErrMatrixRef):
+		return failWith(out, "matrix_ref", err.Error(),
+			"token 可写节点 ID、创建序号（从 1 开始）、唯一标题、或 aliases 别名")
+	case errors.Is(err, canvas.ErrMatrixAmbiguous):
+		return failWith(out, "matrix_ambiguous", err.Error(),
+			"改用节点 ID 或 aliases 别名，避免标题重名")
+	case errors.Is(err, canvas.ErrMatrixDuplicateNode):
+		return failWith(out, "matrix_duplicate", err.Error(),
+			"每张画稿在矩阵里只能出现一次（跨格用同一个 token）")
+	case errors.Is(err, canvas.ErrMatrixNoNodes):
+		return failWith(out, "empty_project", err.Error(),
+			"先用 design_preview / design_screen / canvas_add 摆几张稿，再来排版")
+	case errors.Is(err, canvas.ErrMatrixProjectRequired):
+		return failWith(out, "project_required", err.Error(),
+			"矩阵排版一次只作用于一个项目：传 project 指定（用 project_list 查看）")
+	case errors.Is(err, canvas.ErrMatrixBadSpec):
+		return failWith(out, "bad_request", err.Error(),
+			"gap ≥ 0；align 取 start / center / end")
 	}
 	return failWith(out, "internal", err.Error(), "")
 }
