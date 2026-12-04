@@ -178,11 +178,15 @@ type Skill struct {
 | SSE(legacy) | `GET /mcp/{组名}` 事件流;上行 `POST /mcp/{组名}/message` |
 | SSE 兼容别名 | `GET /mcp/{组名}/sse` |
 
-- 启动时逐个连接成员(stdio 起子进程、http 建连接),`Initialize` + `tools/list`,把工具注册到组
-  自己的 `MCPServer`;公开名固定 `<成员 id>__<工具名>`,跨成员同名冲突时**整个成员拒绝**(不注册半个)。
-- 成员失败不阻塞端点:继续服务其余成员;状态带 `running/degraded` 与每成员 `connected/tools/err`。
-- `tools/call` 转发到成员,失败返回 `isError` 文本 + 稳定码 `gateway.member_unreachable` /
-  `gateway.call_failed`;组未运行返回 404 + `gateway.group_not_running`。
+- 启动时逐个连接成员(stdio 起子进程、http 建连接),`Initialize` + `tools/list`,记住成员工具清单。
+  端点**只注册三个元工具**,不把成员工具直接铺进 `tools/list`:
+  - `mcp_tool_list`(`server?` / `query?`):返回 `{count,tools:[{server,tool,description}]}`;
+  - `mcp_tool_info`(`server` / `tool`):返回该工具的说明与 `inputSchema`;
+  - `mcp_tool_call`(`server` / `tool` / `arguments?`):转发到成员,返回成员原始结果。
+- 成员失败不阻塞端点:三个元工具始终可用,继续服务其余成员;状态带 `running/degraded` 与每成员
+  `connected/tools/err`。
+- 未知 server / tool 返回 `isError` 文本 + 稳定码 `gateway.member_unreachable` / `gateway.call_failed`;
+  组未运行返回 404 + `gateway.group_not_running`。
 - 成员变化、启停、端口变更都会重建端点;旧 SSE 会话随之关闭。
 - 成员必须是库里的 id;导出组走 `store.ExportGroupMCP`(只写组成员,写前备份)。
 
@@ -261,5 +265,6 @@ black-bear.exe -data <dir> ... # 覆盖数据目录
    - 不提交 `bin/`、`*.exe`、`*.db`、日志、`.bak-*`、临时文件。
 8. 文档:模块 `README.md`(用法/子命令/数据目录/文件格式/工具表)、`.agents/skills/black-bear/SKILL.md`
    (YAML frontmatter + 操作规范 + 工具速查 + 安全约束),工具数变化时同步更新。
+
 
 

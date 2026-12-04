@@ -307,12 +307,12 @@ func (m *Manager) startGroup(g model.Group) (*endpoint, error) {
 	srv := server.NewMCPServer("black-bear/"+g.ID, "0.2.0", server.WithToolCapabilities(true))
 
 	e := &endpoint{
-		group:  g,
-		base:   base,
-		srv:    srv,
-		states: make([]MemberState, 0, len(g.Members)),
-		names:  map[string]string{},
-		callTO: callTO,
+		group:   g,
+		base:    base,
+		srv:     srv,
+		states:  make([]MemberState, 0, len(g.Members)),
+		members: make([]memberConn, 0, len(g.Members)),
+		callTO:  callTO,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), connectTO*time.Duration(max(1, len(g.Members))))
 	defer cancel()
@@ -348,55 +348,16 @@ func (m *Manager) startGroup(g model.Group) (*endpoint, error) {
 			continue
 		}
 
-		// 先检查重名，再整体注册：冲突时该成员整体拒绝，不注册半个。
-		conflict := ""
-		names := make([]string, 0, len(listed.Tools))
-		for _, t := range listed.Tools {
-			public := member + "__" + t.Name
-			if _, dup := e.names[public]; dup {
-				conflict = public
-				break
-			}
-			names = append(names, public)
-		}
-		if conflict != "" {
-			_ = c.Close()
-			state.Err = "工具名冲突: " + conflict
-			e.states = append(e.states, state)
-			continue
-		}
-
-		registered := 0
-		for i, t := range listed.Tools {
-			public := names[i]
-			e.names[public] = member
-			memberID, rawName := member, t.Name
-			rawSchema := t.RawInputSchema
-			if len(rawSchema) == 0 {
-				if b, err := json.Marshal(t.InputSchema); err == nil {
-					rawSchema = b
-				}
-			}
-			e.srv.AddTool(mcpgo.NewToolWithRawSchema(public, t.Description, rawSchema), func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-				ctx, cancel := context.WithTimeout(ctx, e.callTO)
-				defer cancel()
-				res, err := c.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{
-					Name: rawName, Arguments: req.Params.Arguments,
-				}})
-				if err != nil {
-					return mcpgo.NewToolResultError(fmt.Sprintf("%s: %s 调用 %s 失败: %v", CodeCallFailed, memberID, rawName, err)), nil
-				}
-				return res, nil
-			})
-			registered++
-		}
-		e.clients = append(e.clients, c)
-		e.toolCount += registered
+		// 端点不再逐个暴露成员工具，而是只提供三个元工具；
+		// 这里把成员的工具清单存下来，供 mcp_tool_list / info / call 用。
+		e.members = append(e.members, memberConn{id: member, client: c, tools: listed.Tools})
+		e.toolCount += len(listed.Tools)
 		state.Connected = true
-		state.Tools = registered
+		state.Tools = len(listed.Tools)
 		e.states = append(e.states, state)
 	}
 
+	e.registerMetaTools()
 	e.streamable = server.NewStreamableHTTPServer(srv, server.WithEndpointPath(base))
 	e.sse = server.NewSSEServer(srv,
 		server.WithStaticBasePath(base),
@@ -405,6 +366,13 @@ func (m *Manager) startGroup(g model.Group) (*endpoint, error) {
 		server.WithUseFullURLForMessageEndpoint(false),
 	)
 	return e, nil
+}
+
+// memberConn 是一个连上的成员：客户端 + 它的工具清单（元工具查询用）。
+type memberConn struct {
+	id     string
+	client mcpClient
+	tools  []mcpgo.Tool
 }
 
 // endpoint 是一个运行中的组端点。
@@ -417,8 +385,7 @@ type endpoint struct {
 	sse        *server.SSEServer
 
 	states    []MemberState
-	names     map[string]string // 公开名 -> 成员 id
-	clients   []mcpClient
+	members   []memberConn
 	toolCount int
 
 	callTO   time.Duration
@@ -439,10 +406,10 @@ func (e *endpoint) sameMembers(members []string) bool {
 }
 
 func (e *endpoint) close() {
-	for _, c := range e.clients {
-		_ = c.Close()
+	for _, m := range e.members {
+		_ = m.client.Close()
 	}
-	e.clients = nil
+	e.members = nil
 }
 
 func (e *endpoint) status() Status {
@@ -451,6 +418,175 @@ func (e *endpoint) status() Status {
 		st.ErrText = e.startErr
 	}
 	return st
+}
+
+// 网关对 agent 只暴露这三个元工具：先列、再看、最后调。
+// 成员工具不再逐个注册到端点，避免 N 个 server × M 个工具撑爆 tools/list。
+const (
+	ToolListName = "mcp_tool_list"
+	ToolInfoName = "mcp_tool_info"
+	ToolCallName = "mcp_tool_call"
+)
+
+// registerMetaTools 注册三个固定元工具。
+func (e *endpoint) registerMetaTools() {
+	listSchema := json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "server": {"type": "string", "description": "只列这个成员（可选）"},
+    "query":  {"type": "string", "description": "按工具名/描述过滤（可选）"}
+  }
+}`)
+	infoSchema := json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "server": {"type": "string", "description": "成员 id，如 mem-go"},
+    "tool":   {"type": "string", "description": "该成员的工具名，如 search"}
+  },
+  "required": ["server", "tool"]
+}`)
+	callSchema := json.RawMessage(`{
+  "type": "object",
+  "properties": {
+    "server":    {"type": "string", "description": "成员 id"},
+    "tool":      {"type": "string", "description": "该成员的工具名"},
+    "arguments": {"type": "object", "description": "工具参数对象（可选）"}
+  },
+  "required": ["server", "tool"]
+}`)
+
+	e.srv.AddTool(mcpgo.NewToolWithRawSchema(ToolListName,
+		"列出本组所有成员的可调用工具（返回 server / tool / description）", listSchema), e.handleToolList)
+	e.srv.AddTool(mcpgo.NewToolWithRawSchema(ToolInfoName,
+		"查看某个成员工具的说明与 inputSchema", infoSchema), e.handleToolInfo)
+	e.srv.AddTool(mcpgo.NewToolWithRawSchema(ToolCallName,
+		"调用某个成员工具；arguments 按 mcp_tool_info 的 inputSchema 填",
+		callSchema), e.handleToolCall)
+}
+
+type toolEntry struct {
+	Server      string `json:"server"`
+	Tool        string `json:"tool"`
+	Description string `json:"description,omitempty"`
+}
+
+func (e *endpoint) handleToolList(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+	server := strings.TrimSpace(req.GetString("server", ""))
+	query := strings.ToLower(strings.TrimSpace(req.GetString("query", "")))
+
+	entries := make([]toolEntry, 0, e.toolCount)
+	for i := range e.members {
+		m := &e.members[i]
+		if server != "" && !strings.EqualFold(server, m.id) {
+			continue
+		}
+		for _, t := range m.tools {
+			if query != "" && !strings.Contains(strings.ToLower(t.Name+" "+t.Description), query) {
+				continue
+			}
+			entries = append(entries, toolEntry{Server: m.id, Tool: t.Name, Description: t.Description})
+		}
+	}
+
+	out := map[string]any{"count": len(entries), "tools": entries}
+	raw, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return mcpgo.NewToolResultError("序列化工具列表失败: " + err.Error()), nil
+	}
+	return mcpgo.NewToolResultText(string(raw)), nil
+}
+
+func (e *endpoint) handleToolInfo(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+	server, err := req.RequireString("server")
+	if err != nil {
+		return mcpgo.NewToolResultError("缺参数 server"), nil
+	}
+	tool, err := req.RequireString("tool")
+	if err != nil {
+		return mcpgo.NewToolResultError("缺参数 tool"), nil
+	}
+
+	member, ok := e.findMember(server)
+	if !ok {
+		return mcpgo.NewToolResultError(fmt.Sprintf("%s: 没有成员 %q（先用 mcp_tool_list 看可用成员）", CodeMemberUnreach, server)), nil
+	}
+	t, ok := findTool(member, tool)
+	if !ok {
+		return mcpgo.NewToolResultError(fmt.Sprintf("成员 %q 没有工具 %q（先用 mcp_tool_list 查）", server, tool)), nil
+	}
+
+	schema := json.RawMessage(t.RawInputSchema)
+	if len(schema) == 0 {
+		if b, err := json.Marshal(t.InputSchema); err == nil {
+			schema = b
+		}
+	}
+	out := map[string]any{
+		"server":      member.id,
+		"tool":        t.Name,
+		"description": t.Description,
+		"inputSchema": schema,
+	}
+	raw, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return mcpgo.NewToolResultError("序列化工具信息失败: " + err.Error()), nil
+	}
+	return mcpgo.NewToolResultText(string(raw)), nil
+}
+
+func (e *endpoint) handleToolCall(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+	server, err := req.RequireString("server")
+	if err != nil {
+		return mcpgo.NewToolResultError("缺参数 server"), nil
+	}
+	tool, err := req.RequireString("tool")
+	if err != nil {
+		return mcpgo.NewToolResultError("缺参数 tool"), nil
+	}
+	member, ok := e.findMember(server)
+	if !ok {
+		return mcpgo.NewToolResultError(fmt.Sprintf("%s: 没有成员 %q", CodeMemberUnreach, server)), nil
+	}
+	if _, ok := findTool(member, tool); !ok {
+		return mcpgo.NewToolResultError(fmt.Sprintf("成员 %q 没有工具 %q", server, tool)), nil
+	}
+
+	args := map[string]any{}
+	if raw, ok := req.GetArguments()["arguments"]; ok && raw != nil {
+		m, ok := raw.(map[string]any)
+		if !ok {
+			return mcpgo.NewToolResultError("arguments 必须是 JSON 对象"), nil
+		}
+		args = m
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, e.callTO)
+	defer cancel()
+	res, err := member.client.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{
+		Name: tool, Arguments: args,
+	}})
+	if err != nil {
+		return mcpgo.NewToolResultError(fmt.Sprintf("%s: %s 调用 %s 失败: %v", CodeCallFailed, server, tool, err)), nil
+	}
+	return res, nil
+}
+
+func (e *endpoint) findMember(id string) (*memberConn, bool) {
+	for i := range e.members {
+		if strings.EqualFold(e.members[i].id, id) {
+			return &e.members[i], true
+		}
+	}
+	return nil, false
+}
+
+func findTool(m *memberConn, name string) (mcpgo.Tool, bool) {
+	for _, t := range m.tools {
+		if strings.EqualFold(t.Name, name) {
+			return t, true
+		}
+	}
+	return mcpgo.Tool{}, false
 }
 
 // serveHTTP 按路径与方法分流到 SSE / Streamable。

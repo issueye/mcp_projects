@@ -170,11 +170,17 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
 | SSE（legacy） | `GET /mcp/{组名}` 建事件流；上行 `POST /mcp/{组名}/message` |
 | SSE 兼容别名 | `GET /mcp/{组名}/sse`（给按 `baseURL + /sse` 拼路径的客户端） |
 
-- 启动时逐个连接成员（stdio 起子进程、http 建连接），聚合 `tools/list`；公开工具名固定为
-  `<成员 id>__<工具名>`（如 `mem-go__search`），跨成员同名不会静默覆盖 —— 冲突成员整体拒绝。
-- 成员连不上只让该成员失败：端点照常服务其余成员，状态显示工具数与失败原因；重启端点即可重试。
-- 工具调用直接转发到成员（副作用由成员承担）；失败以 `isError` 文本返回，错误码
-  `gateway.member_unreachable` / `gateway.call_failed` 等，端点本身不崩。
+- 启动时逐个连接成员（stdio 起子进程、http 建连接）并记住它们的 `tools/list`。
+  **端点本身只暴露三个元工具**，不把成员的 N×M 个工具直接铺进 `tools/list`：
+
+  | 元工具 | 作用 | 参数 |
+  |---|---|---|
+  | `mcp_tool_list` | 列出本组可调用的工具（server / tool / description） | `server?`、`query?` |
+  | `mcp_tool_info` | 看某个工具的说明与 `inputSchema` | `server`、`tool` |
+  | `mcp_tool_call` | 调用某个成员工具 | `server`、`tool`、`arguments?` |
+
+- 成员连不上只让该成员失败：端点照常服务其余成员（三个元工具始终在），状态显示工具数与失败原因；
+  重启端点即可重试。未知 server/tool 返回 `isError`（`gateway.member_unreachable` 等），端点不崩。
 - 组未运行 / 不存在时返回 404 + JSON-RPC error（`gateway.group_not_running`）。
 - 成员必须是**自建库**里的 id；组存在 `library.json` 的 `groups` 字段，向后兼容（老库没有该字段也能读）。
 

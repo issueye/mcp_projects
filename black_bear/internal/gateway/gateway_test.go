@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -59,32 +60,36 @@ func (e staticErr) Error() string { return string(e) }
 
 const errNotFound = staticErr("member not found")
 
-func TestStreamableEndpointExposesPrefixedTools(t *testing.T) {
-	m1, c1 := fakeMember(t, "mem-go", "search", "status")
-	m2, c2 := fakeMember(t, "design-kit", "layout")
-	_ = m1
-	_ = m2
-	members := map[string]mcpClient{"mem-go": c1, "design-kit": c2}
-	mgr := startTestGateway(t, members, model.Group{ID: "daily", Name: "日常", Members: []string{"mem-go", "design-kit"}, Enabled: true})
-
-	url := mgr.EndpointURL("daily")
+func connectStreamable(t *testing.T, url string) (*mcpclient.Client, context.Context, context.CancelFunc) {
+	t.Helper()
 	c, err := mcpclient.NewStreamableHttpClient(url)
 	if err != nil {
 		t.Fatalf("streamable client: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	if err := c.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	defer c.Close()
-
 	if _, err := c.Initialize(ctx, mcpgo.InitializeRequest{Params: mcpgo.InitializeParams{
 		ProtocolVersion: mcpgo.LATEST_PROTOCOL_VERSION,
 		ClientInfo:      mcpgo.Implementation{Name: "test", Version: "1"},
 	}}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}
+	return c, ctx, cancel
+}
+
+// TestEndpointOnlyExposesMetaTools 守住"端点只提供三个元工具"的契约。
+func TestEndpointOnlyExposesMetaTools(t *testing.T) {
+	_, c1 := fakeMember(t, "mem-go", "search", "status")
+	_, c2 := fakeMember(t, "design-kit", "layout")
+	members := map[string]mcpClient{"mem-go": c1, "design-kit": c2}
+	mgr := startTestGateway(t, members, model.Group{ID: "daily", Name: "日常", Members: []string{"mem-go", "design-kit"}, Enabled: true})
+
+	c, ctx, cancel := connectStreamable(t, mgr.EndpointURL("daily"))
+	defer cancel()
+	defer c.Close()
+
 	listed, err := c.ListTools(ctx, mcpgo.ListToolsRequest{})
 	if err != nil {
 		t.Fatalf("list: %v", err)
@@ -93,13 +98,55 @@ func TestStreamableEndpointExposesPrefixedTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, want := range []string{"mem-go__search", "mem-go__status", "design-kit__layout"} {
+	for _, want := range []string{ToolListName, ToolInfoName, ToolCallName} {
 		if !names[want] {
-			t.Fatalf("缺工具 %q；实际 %v", want, names)
+			t.Fatalf("端点缺元工具 %q；实际 %v", want, names)
 		}
 	}
+	if len(listed.Tools) != 3 {
+		t.Fatalf("端点应只有 3 个元工具，实际 %d: %v", len(listed.Tools), names)
+	}
 
-	res, err := c.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{Name: "mem-go__search", Arguments: map[string]any{"q": "x"}}})
+	// mcp_tool_list 返回成员工具清单。
+	res, err := c.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{
+		Name: ToolListName, Arguments: map[string]any{},
+	}})
+	if err != nil {
+		t.Fatalf("list call: %v", err)
+	}
+	var listOut struct {
+		Count int         `json:"count"`
+		Tools []toolEntry `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(textOf(res)), &listOut); err != nil {
+		t.Fatalf("解析 mcp_tool_list 结果: %v\n%s", err, textOf(res))
+	}
+	if listOut.Count != 3 || len(listOut.Tools) != 3 {
+		t.Fatalf("工具数 = %d/%d; %s", listOut.Count, len(listOut.Tools), textOf(res))
+	}
+	if got := listOut.Tools[0].Server + "." + listOut.Tools[0].Tool; got != "mem-go.search" && got != "mem-go.status" {
+		t.Fatalf("第一条应是 mem-go 的工具: %+v", listOut.Tools[0])
+	}
+
+	// mcp_tool_info 返回 schema。
+	res, err = c.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{
+		Name: ToolInfoName, Arguments: map[string]any{"server": "mem-go", "tool": "search"},
+	}})
+	if err != nil {
+		t.Fatalf("info call: %v", err)
+	}
+	var info map[string]any
+	if err := json.Unmarshal([]byte(textOf(res)), &info); err != nil {
+		t.Fatalf("解析 mcp_tool_info: %v\n%s", err, textOf(res))
+	}
+	if info["description"] != "fake tool search" {
+		t.Fatalf("info.description = %v", info["description"])
+	}
+
+	// mcp_tool_call 转发到成员。
+	res, err = c.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{
+		Name: ToolCallName, Arguments: map[string]any{"server": "mem-go", "tool": "search", "arguments": map[string]any{"q": "x"}},
+	}})
 	if err != nil {
 		t.Fatalf("call: %v", err)
 	}
@@ -109,8 +156,18 @@ func TestStreamableEndpointExposesPrefixedTools(t *testing.T) {
 	if txt := textOf(res); txt != "search:search" {
 		t.Fatalf("调用结果 = %q", txt)
 	}
-}
 
+	// 未知成员/工具给 isError，不崩端点。
+	res, err = c.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{
+		Name: ToolInfoName, Arguments: map[string]any{"server": "nope", "tool": "search"},
+	}})
+	if err != nil {
+		t.Fatalf("info unknown: %v", err)
+	}
+	if !res.IsError {
+		t.Fatal("未知成员应返回 isError")
+	}
+}
 func TestSSEEndpointHandshake(t *testing.T) {
 	_, c1 := fakeMember(t, "mem-go", "search")
 	mgr := startTestGateway(t, map[string]mcpClient{"mem-go": c1},
@@ -137,8 +194,17 @@ func TestSSEEndpointHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sse list: %v", err)
 	}
-	if len(listed.Tools) != 1 || listed.Tools[0].Name != "mem-go__search" {
-		t.Fatalf("sse tools = %+v", listed.Tools)
+	if len(listed.Tools) != 3 {
+		t.Fatalf("sse 端点应只有 3 个元工具，实际 %+v", listed.Tools)
+	}
+	names := map[string]bool{}
+	for _, tool := range listed.Tools {
+		names[tool.Name] = true
+	}
+	for _, want := range []string{ToolListName, ToolInfoName, ToolCallName} {
+		if !names[want] {
+			t.Fatalf("sse 缺元工具 %q", want)
+		}
 	}
 }
 

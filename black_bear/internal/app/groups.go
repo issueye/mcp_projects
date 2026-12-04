@@ -195,7 +195,7 @@ func (a *App) groupDetail(c *ui.Context, tk *theme.Tokens) {
 				}
 			})
 
-			display.Text(c, "工具名固定为 <成员 id>__<工具名>；成员变化会重建端点，旧会话失效。",
+			display.Text(c, "端点只提供 mcp_tool_list / mcp_tool_info / mcp_tool_call 三个元工具；成员工具按 server + tool 调用。成员变化会重建端点，旧会话失效。",
 				display.TextProps{FontSize: 10, Type: display.TextSecondary, Rows: 2})
 		})
 	})

@@ -84,6 +84,8 @@ black_bear 同时是**桌面管理台**和**stdio MCP server**。作为 agent，
 管理台运行时会在 `127.0.0.1:8790`（`config.json` 的 `gatewayPort`）暴露每个启用组：
 
 - Streamable HTTP：`POST /mcp/{组名}`；SSE：`GET /mcp/{组名}` + `POST /mcp/{组名}/message`。
-- 工具名是 `<成员 id>__<工具名>`（如 `mem-go__search`），直接调用即转发到真实成员。
+- 端点只暴露三个元工具：`mcp_tool_list`（列 `server/tool`）、`mcp_tool_info`（看 schema）、
+  `mcp_tool_call`（按 `server`+`tool` 转发调用）；不要再去找 `<成员>__<工具>` 这种名字。
 - 成员必须是自建库里的 id；成员连不上时端点仍服务其余成员，详情里能看到失败原因。
 - 组端点随管理台进程存活，关掉窗口就消失；V1 只绑本机、无鉴权。
+
