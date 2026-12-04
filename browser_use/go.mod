@@ -4,7 +4,8 @@ go 1.27.3
 
 require (
 	github.com/MoeForge/moejs v0.1.0-alpha.11
-	github.com/egoist/mygo v0.7.4
+	github.com/egoist/mygo v0.8.4-0.20261108082913-9233663736ca
+	github.com/lobehub/lobe-mygo v0.0.0-20261116124832-d88b4ad7f238
 	github.com/mark3labs/mcp-go v0.52.0
 	golang.org/x/image v0.46.0
 )

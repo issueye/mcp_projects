@@ -1,22 +1,39 @@
 # browser-use
 
-A desktop browser for AI agents, built on [mygo](https://github.com/egoist/mygo):
-native tabs, one embedded web view per tab, a token-guarded local API / CLI,
-and a moejs JavaScript/TypeScript script engine.
+A desktop browser for AI agents, built on [mygo](https://github.com/egoist/mygo)
+and [Lobe UI](https://mygo.lobehub.com/): native tabs, one embedded web view per
+tab, a token-guarded local API / CLI, and a moejs JavaScript/TypeScript script
+engine.
 
 **Status: 0.3.0** — tabs, snapshots with refs (including `cursor:pointer` controls
 and diff mode), click/type/press/select/scroll/hover/read/eval/navigate/wait,
 annotated and element-clipped screenshots (PNG/JPEG), downloads, intercepted
 dialogs with accept/dismiss policy, console capture, network capture, `/v1/events`,
-audit log + activity panel, the agent mask with `Take over`/`Pause`, and
+audit log + activity panel, the agent mask with take over / pause, and
 `browser-use run flow.ts` on moejs.
 
 ![browser-use](docs/ui.png)
 
+## Interface
+
+The chrome is native Go drawn with [Lobe MyGo](https://mygo.lobehub.com/): the
+tab strip, toolbar and address field, agent menu, mask card, activity panel and
+status bar use Lobe's `action`, `display`, `feedback`, `layout`, `overlay` and
+`theme` packages, so the window follows Lobe's light and dark tokens and the
+system appearance. It is deliberately compact — a 40 DIP title bar, 42 DIP
+toolbar, 24 DIP status bar and 6 DIP page margin — with 30 DIP toolbar controls
+and Lobe `Small` buttons and 18–22 DIP icon blocks, so the page keeps the room.
+The page area stays one embedded `mygo.WebView` per tab.
+
+The `AGENT` chip answers who controls the browser and opens take over / pause /
+resume / activity; the status bar repeats the state, the control port and the
+active URL, and failures surface as Lobe toasts.
+
 ## Build and run
 
-Requires Go 1.27.3+ (`github.com/egoist/mygo v0.7.4` is a normal module
-dependency; no replace directive is needed). Inside the ada-go repo the parent
+Requires Go 1.27.3+. `github.com/lobehub/lobe-mygo` pins
+`github.com/egoist/mygo v0.8.4-0.20261108082913-9233663736ca`; both are normal
+module dependencies, no replace directive is needed. Inside the ada-go repo the parent
 `go.work` does not list this module, so build with `GOWORK=off`. From the repo
 root the unified MCP build script writes the binary to the path the ada-go
 `browser-use` plugin auto-discovers:
@@ -240,9 +257,11 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 Response: `{ok, cursor, events:[{seq,ts,kind,tab,message}]}`. A timeout returns
 `events:[]` with an advanced cursor (not an error). Kinds include
 `tab.created|closed|activated`, `nav.committed|finished|failed`,
-`download.finished`, `control.locked|released|takeover|resumed`. `wait` also
-accepts `for=tab|control|dialog` so an agent can wait for a popup, a human
-takeover or a page dialog without polling.
+`download.started|finished`, `control.locked|released|takeover|paused|resumed`
+and `control.human_active`. The same ring is exposed as the `events` tool
+(`after`, optional `kinds`, `timeout_ms`), so an MCP/CLI client can wait for a
+popup, download, human takeover or page dialog without polling. `wait` also
+accepts `for=tab|control|dialog` for the common cases.
 
 ## Dialogs
 
@@ -276,13 +295,17 @@ running executable):
 ```
 
 **Copy MCP Config (HTTP)** copies the HTTP entry for the separate
-`browser-use mcp --http --port 8766` process:
+`browser-use mcp --http --port 8766` process. When that process has written its
+token to `mcp-http.json`, the copied entry includes the bearer header:
 
 ```json
 {
   "id": "browser_use",
   "transport": "http",
-  "url": "http://127.0.0.1:8766/mcp"
+  "url": "http://127.0.0.1:8766/mcp",
+  "headers": {
+    "Authorization": "Bearer <token from %APPDATA%\\browser-use\\mcp-http.json>"
+  }
 }
 ```
 
@@ -302,9 +325,16 @@ handled by the library.
   `/mcp` (plus `/healthz`); every request is independent, so no session header
   is needed. Clients that only POST (including ada-go's mcp-client) work as-is;
   GET SSE listening is not provided in stateless mode.
-- `--token <secret>` (or `BROWSER_USE_MCP_TOKEN`) makes `/mcp` require
-  `Authorization: Bearer <secret>`; `/healthz` stays open for supervisors.
-  Without it the transport is loopback-only and unauthenticated.
+- **HTTP MCP requires a bearer token by default.** With no `--token` (or
+  `BROWSER_USE_MCP_TOKEN`), the process generates a 256-bit token, writes
+  `%APPDATA%\browser-use\mcp-http.json` (`0600`, with `url`, `port`, `token`,
+  `pid`, `created_at`) and prints the path. Every `/mcp` request must send
+  `Authorization: Bearer <token>`; `/healthz` stays open for supervisors.
+  `--no-auth` explicitly disables this for loopback-only development.
+- Every tool carries MCP risk hints (`readOnlyHint`, `destructiveHint`,
+  `idempotentHint`, `openWorldHint` and a human title) so a host can auto-approve
+  reads such as `status`/`snapshot`/`read`/`network` and ask before
+  `click`/`type`/`files`/`cookies`/`storage`.
 - Tool failures stay `isError` results with the app's stable code/hint, and a
   single call is capped at 5 minutes (client cancellation still cancels it).
 
@@ -327,15 +357,19 @@ browser-use mcp --http --port 8766
 {
   "mcpServers": {
     "browser-use": {
-      "url": "http://127.0.0.1:8766/mcp"
+      "url": "http://127.0.0.1:8766/mcp",
+      "headers": {
+        "Authorization": "Bearer <token from %APPDATA%\\browser-use\\mcp-http.json>"
+      }
     }
   }
 }
 ```
 
-`POST /mcp` handles JSON-RPC; `GET /mcp` with `Accept: text/event-stream`
-opens a keepalive stream; `DELETE /mcp` releases this client's leases. The
-transport is stateless and bound to loopback.
+`POST /mcp` handles JSON-RPC; the transport is stateless and bound to loopback.
+The generated token is printed as a file path on startup; pass your own with
+`--token` if you prefer to keep it out of the data directory, or `--no-auth`
+for explicit loopback-only development.
 
 ## Cookies, files and frames
 
@@ -382,18 +416,73 @@ persist separately in the agent session, so a restored site usually keeps its
 login. Site-specific screens such as “choose an organization” may still
 appear.
 
+## Proxy
+
+The browser's proxy is configured in `%APPDATA%\browser-use\config.json`:
+
+```json
+{
+  "proxy": {
+    "mode": "manual",
+    "server": "http://127.0.0.1:7890",
+    "bypass": ["localhost", "127.0.0.1", "*.internal"],
+    "username": "",
+    "password": ""
+  }
+}
+```
+
+- `mode`: `system` (default; follows the operating system's proxy), `direct`
+  (never use a proxy) or `manual` (the server below).
+- `server`: `host:port`, `http://…`, `https://…` or `socks5://…`.
+- `bypass`: Chromium's bypass list. Entries with spaces or `;` are ignored;
+  empty keeps the browser default, which bypasses loopback.
+- `username` / `password`: proxy credentials. `BROWSER_USE_PROXY_USERNAME` and
+  `BROWSER_USE_PROXY_PASSWORD` override them, so the password can stay out of
+  `config.json`. Credentials answer HTTP/HTTPS proxy challenges only and are
+  never written to logs or tool results; SOCKS5 authentication is left to the
+  platform. While proxy credentials are configured, a Basic/Digest challenge
+  from a non-proxy server is refused rather than shown in the platform dialog —
+  use form login or unset the proxy credentials for such sites.
+- Manual and direct modes are applied to WebView2 on Windows with
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` (`--proxy-server`,
+  `--proxy-bypass-list`, `--no-proxy-server`). macOS and Linux keep the system
+  proxy; `proxy status` and the startup log report when a mode could not be
+  applied.
+- The WebView2 environment is process-wide: one proxy serves every tab, and a
+  changed `config.json` needs an app restart. If
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` already contains a proxy switch,
+  browser-use refuses to append a second, conflicting one.
+- The `proxy` tool reports the active configuration and tests connectivity
+  without opening a page:
+
+```sh
+browser-use cli call proxy --args '{"action":"status"}'
+browser-use cli call proxy --args '{"action":"test","url":"https://example.com/"}'
+```
+
+`proxy test` uses Go's HTTP client rather than the page. In `system` mode it
+follows Go's `HTTP_PROXY`/`HTTPS_PROXY` environment, which can differ from the
+operating system's own proxy settings. `socks5://` is accepted by WebView2, but
+the test supports HTTP/HTTPS proxies and returns `unsupported` for SOCKS5, with
+a hint to open a page instead.
+
+The site strip shows a compact `代理` / `直连` tag when the mode is not `system`;
+its tooltip carries the server, bypass list and any apply error.
+
 ## The mask
 
-While the agent holds a tab, a mask covers the toolbar and page (not the
-title bar or status bar): pointer, wheel and keyboard input are blocked, and
-tabs, `Take over`, `Pause` and the status bar's `Activity` button stay usable. The page is dimmed; a floating card shows the last action,
-`Take over` and `Pause`. Taking over releases every lease and pauses agent
-writes (reads still work). `Pause` releases the leases and marks the browser
+While the agent holds a tab, a mask covers the page (the title bar, toolbar and
+status bar stay usable): pointer, wheel and keyboard input over the page are
+blocked, while tabs, 接管 (take over), 暂停 (pause) and the status bar's 活动
+(activity) button stay usable. The page is dimmed; a floating card shows the
+last action, 接管 and 暂停. Taking over releases every lease and pauses agent
+writes (reads still work). 暂停 releases the leases and marks the browser
 paused without marking it as user-controlled; the status bar then shows
-`Resume agent`. An explicit `control release`, 120 seconds of inactivity, or
-closing the tab also ends the lease.
+恢复代理 (resume agent). An explicit `control release`, 120 seconds of
+inactivity, or closing the tab also ends the lease.
 
-![The agent mask over the toolbar and page](docs/mask.png)
+![The agent mask over the page](docs/mask.png)
 
 The mask is a collaboration guard, not a security boundary: a process holding
 the token can still call the API.
@@ -421,15 +510,21 @@ go build -o bin/browser-use.exe .
 - **Tray icon**: a notification-area (Windows) / menu-bar (macOS) icon with
   显示窗口 / 隐藏窗口 / 复制 MCP 配置（stdio / HTTP）/ 退出 browser-use；
   hiding keeps the control server and the agent's tabs running.
-- **Frameless title bar**: app icon, tabs, `+` and the window controls in
-  one native strip; drag the empty title bar to move the window. Tabs use a
-  colored site initial as a favicon fallback.
+- **Lobe UI chrome**: a frameless title bar with the app avatar, a scrollable
+  tab strip, `+` and the window controls in one native strip; drag the empty
+  title bar to move the window. Tabs use a colored site initial as a favicon
+  fallback and a primary underline for the active one. The toolbar, address
+  field, agent menu, mask, activity panel and status bar are Lobe UI
+  components with light and dark tokens.
 - Native tabs: new, close, switch, background pages, popups from
   `target="_blank"` become tabs.
+- Network proxy: `system` / `direct` / `manual` (HTTP, HTTPS, SOCKS5) for
+  WebView2 on Windows, proxy authentication, a `proxy` status/test tool and a
+  compact mode tag in the site strip.
 - Tools: `status`, `tabs`, `navigate`, `snapshot`, `read`, `screenshot`,
   `scroll`, `hover`, `eval`, `network`, `console`, `cookies`, `files`, `frames`,
   `downloads`, `dialogs`, `click`, `type`, `select`, `press`, `wait`,
-  `control`, `script`, `drag`, `storage`.
+  `control`, `events`, `proxy`, `script`, `drag`, `storage`.
 - Drag & drop between two elements: HTML5 DnD (draggable sources or with a
   DataTransfer payload) plus a pointer step sequence for custom
   mousemove-driven drag implementations.
@@ -459,9 +554,11 @@ go build -o bin/browser-use.exe .
 - `alert`/`confirm`/`prompt` are intercepted and non-blocking; `dialogs`
   lists what the page asked.
 - Audit: one JSONL line per tool call in `%APPDATA%\browser-use\audit\`;
-  the status bar's `Activity` panel shows the latest calls and script actions.
+  the status bar's 活动 (activity) panel shows the latest calls as a Lobe list,
+  with a success/failure progress bar and script actions.
 
 ![Activity panel](docs/activity.png)
+
 - Scripts on moejs, with console output, action receipts, TS, timeout,
   memory/result/output caps, and lease/mask integration.
 - Session restore: tabs and active tab from the last normal launch;

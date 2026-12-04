@@ -31,7 +31,9 @@ type App struct {
 	wasMasked    bool
 	lastTitle    string
 	lastErr      string
+	toastErr     string
 	showActivity bool
+	controlMenu  bool
 
 	tray         *mygo.Tray
 	restore      *sessionState
@@ -45,6 +47,7 @@ type App struct {
 func Run(cfg config.Config, initialURL string) error {
 	mygo.App.SetName(config.AppName)
 	mygo.App.SetVersion(version.Version)
+	applyProxySettings(cfg.Proxy)
 
 	if !mygo.App.RequestSingleInstanceLock() {
 		return nil
@@ -90,9 +93,9 @@ func Run(cfg config.Config, initialURL string) error {
 			Y:               y,
 			MinWidth:        860,
 			MinHeight:       560,
-			BackgroundColor: "light-dark(#F7F5F0, #1F1C18)",
+			BackgroundColor: "light-dark(#F8F8F8, #000000)",
 			TitleBarStyle:   mygo.TitleBarHidden,
-			TitleBarHeight:  46,
+			TitleBarHeight:  40,
 			Content:         ui.View(a.view),
 		})
 		applyIcon(a.win)

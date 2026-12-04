@@ -279,6 +279,24 @@ var Tools = []ToolSpec{
 		},"required":["action"],"additionalProperties":false}`),
 	},
 	{
+		Name: "events", Phase: "M2",
+		Description: "Long-poll the app's event ring for tab, navigation, download, control and human-activity events. Pass the previous cursor as after; a timeout returns an empty list and an advanced cursor, not an error. Pair it with the action that triggers the event instead of polling status.",
+		Schema: schema(`{"type":"object","properties":{
+			"after":{"type":"integer","minimum":0,"default":0,"description":"event cursor; 0 starts at the oldest retained event"},
+			"kinds":{"type":"array","items":{"type":"string"},"description":"only these kinds, e.g. [\"control.takeover\",\"download.finished\"]"},
+			"timeout_ms":{"type":"integer","minimum":100,"maximum":120000,"default":30000}
+		},"additionalProperties":false}`),
+	},
+	{
+		Name: "proxy", Phase: "M3",
+		Description: "Inspect or test the browser's network proxy. status reports mode, server, bypass list, whether credentials are configured and whether the running WebView2 applied the config; test makes one request through the configured proxy. Manual/direct modes apply to WebView2 on Windows only; macOS/Linux use the system proxy.",
+		Schema: schema(`{"type":"object","properties":{
+			"action":{"type":"string","enum":["status","test"],"default":"status"},
+			"url":{"type":"string","description":"test target; default https://example.com/"},
+			"timeout_ms":{"type":"integer","minimum":100,"maximum":30000,"default":8000}
+		},"additionalProperties":false}`),
+	},
+	{
 		Name: "drag", Phase: "M3",
 		Description: "Drag one element onto another. Both an HTML5 DnD sequence (when the source is draggable or a payload is given) and a pointer step sequence are dispatched, so custom mousemove-driven drag implementations work too.",
 		Schema: schema(`{"type":"object","properties":{

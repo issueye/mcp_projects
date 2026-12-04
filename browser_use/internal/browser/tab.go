@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"browseruse/internal/config"
+
 	"github.com/egoist/mygo"
 )
 
@@ -357,6 +359,9 @@ func (t *Tab) attachHandlers(m *Manager) {
 		}
 	})
 	p.SetPermissionHandler(func(req mygo.PermissionRequest) bool { return false })
+	if m.cfg.Proxy.Mode == config.ProxyManual && m.cfg.Proxy.HasCredentials() {
+		p.SetAuthHandler(func(req mygo.AuthRequest) mygo.AuthResponse { return m.proxyAuth(req) })
+	}
 	p.SetWindowOpenHandler(func(req mygo.WindowOpenRequest) *mygo.WindowOptions {
 		if req.URL != "" {
 			go func() {

@@ -13,7 +13,7 @@ import (
 	"browseruse/internal/version"
 )
 
-const instructions = "Local native browser for agents. Use snapshot before click, script for multi-step flows, and network to inspect fetch/XHR JSON APIs."
+const instructions = "Local native browser for agents. Use snapshot before click, script for multi-step flows, network to inspect fetch/XHR JSON APIs, and events to wait for tabs, downloads or control changes."
 
 // NewServer builds the MCP server and registers every control tool with its
 // existing JSON Schema (raw schema, no reflection).
@@ -27,7 +27,7 @@ func NewServer(svc *Service) *server.MCPServer {
 	)
 	for _, t := range control.Tools {
 		tool := t
-		registerRawTool(s, &Tool{
+		registerRawToolWithAnnotations(s, &Tool{
 			Name:        tool.Name,
 			Description: tool.Description,
 			Schema:      tool.Schema,

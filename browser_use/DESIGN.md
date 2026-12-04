@@ -36,7 +36,7 @@
 
 - **1 个进程**：GUI + 控制服务器同进程；另有轻量 `mcp` 子命令做 stdio 适配。
 - **1 个二进制**：不依赖 Node / Bun / 前端构建；页面运行时以 `runtime.js` 嵌入。
-- **20 个工具**：M0 交付 7 个核心工具，M1 补齐 8 个（含 `control`），M1.5 加 1 个 `script`，M2 补 4 个。
+- **27 个工具**：M0 交付 7 个核心工具，M1 补齐 8 个（含 `control`），M1.5 加 `script`，M2 补 `cookies`/`files`/`frames`/`dialogs`/`events`，M3 加 `drag`/`storage`/`proxy`。
 - **默认 8 个标签**上限，后台标签保活但不占屏幕。
 - **输入蒙板**：Agent 持有控制权时锁住页面输入，人类只能旁观；点 `Take over` 随时收回。
 - **脚本引擎**：基于 moejs（纯 Go）的 JS/TS 沙箱，Agent 用一段脚本完成多步操作；`script` 工具 / `browser-use run`。
@@ -110,6 +110,7 @@
 
 - 少一个 webview、少一套 Vite/Bun 构建；`examples/embed-webview` 已验证“原生 UI + 嵌入 webview + 弹层盖在页面之上”。
 - 标签栏、地址栏、活动面板直接用 `ui` 包写 Go，状态与 `TabManager` 同源。
+- 界面控件用 **Lobe UI for MyGo**（`github.com/lobehub/lobe-mygo`）：标签、按钮、地址输入、Tag/Badge、菜单、蒙版卡、活动列表、Toast 都取 `pkg/theme` 的 Token，亮/暗跟随系统，不再维护自绘调色板；代价是多一个纯 Go 依赖（无 cgo），并随之升级它钉住的 mygo 版本。
 - 代价：CSS 级细节迭代慢；浏览器 chrome 不复杂，可接受。
 
 ### 3.4 为什么脚本引擎用 moejs
@@ -136,7 +137,7 @@
 │ └─────────────────────────────────────────────────────────────────────────────────┘ │
 │ ┌ 活动标签的 WebView（ui.WebView 放置） ──────────────────────────────────────────┐ │
 │ │  page + window.__browserUse（注入的 runtime.js）                                 │ │
-│ │  ┌ Agent 蒙板（覆盖工具栏+页面，拦截指针/滚轮/键盘）── [Pause] [Take over] ┐  │ │
+│ │  ┌ Agent 蒙板（覆盖页面，拦截指针/滚轮/键盘）── [暂停] [接管] ┐  │ │
 │ │  └────────────────────────────────────────────────────────────────────────────┘  │ │
 │ └─────────────────────────────────────────────────────────────────────────────────┘ │
 │ 状态栏：3 tabs · agent 已连接 :53211 · 上次动作 click 230ms · 1 download             │
@@ -595,7 +596,8 @@ HTTP 映射：鉴权/参数错误用 4xx；工具执行失败用 200 + `ok=false
 | `cookies` | Cookie | `action: list/set/clear`, `url`, `name`, `value`…… | `cookies` | M2 |
 | `dialogs` | 对话框策略 | `action: list/policy`, `confirm`, `prompt` | `dialogs`、`policy` | M2 |
 | `console` | 页面控制台 | `action: list/get/clear/wait`, `level`, `text_contains`, `source`, `since`, `limit`, `id`, `timeout_ms` | `entries[]`/`entry`、`count`、`dropped`、`matched` | M2 |
-| `events` | 事件长轮询 | `after`, `types`, `timeout_ms` | `events`、`next` | M2 |
+| `events` | 事件长轮询 | `after`, `kinds[]`, `timeout_ms` | `events`、`cursor` | M2 |
+| `proxy` | 查看/测试网络代理 | `action: status/test`, `url`, `timeout_ms` | `mode`、`server`、`bypass`、`auth`、`applied` | M3 |
 
 ### 7.4 核心工具 schema
 
@@ -695,7 +697,7 @@ HTTP 映射：鉴权/参数错误用 4xx；工具执行失败用 200 + `ok=false
 }
 ```
 
-> 完整 20 个 schema 在实现时由 `internal/control/registry.go` 生成，MCP `tools/list` 与 HTTP `/v1/tools` 共用同一份定义，避免漂移。
+> 完整 27 个 schema 在实现时由 `internal/control/spec.go` 生成，MCP `tools/list` 与 HTTP `/v1/tools` 共用同一份定义，避免漂移。
 
 ### 7.5 等待语义
 
@@ -727,11 +729,11 @@ HTTP 映射：鉴权/参数错误用 4xx；工具执行失败用 200 + `ok=false
 ### 7.7 事件长轮询
 
 ```
-GET /v1/events?after=42&timeout_ms=25000&types=download.started,tab.created
-→ {"events":[...], "next": 57}
+GET /v1/events?after=42&timeout_ms=25000&kinds=download.started,tab.created
+→ {"events":[...], "cursor": 57}
 ```
 
-MCP 侧对应 `events` 工具。Agent 通常不需要它；它的价值是“等下载/等弹窗/等人工接管”，避免高频轮询。
+MCP 侧对应 `events` 工具（`after`、`kinds[]`、`timeout_ms`），超时返回空数组和前进后的 cursor，不是错误。Agent 通常不需要它；它的价值是“等下载/等弹窗/等人工接管”，避免高频轮询。
 
 ### 7.8 Agent 使用建议（MCP `instructions`）
 
@@ -876,7 +878,7 @@ Page API（全部返回 Promise；出错抛 `BrowserError`，带 `code`/`hint`�
 `browser-use.exe mcp` 是一个**纯 stdio shim**：
 
 - `initialize`：返回 `protocolVersion`（回显客户端支持版本）、`capabilities.tools`、`serverInfo`、`instructions`；**不启动 GUI**。
-- `tools/list`：从静态注册表返回 20 个工具；**不启动 GUI**。
+- `tools/list`：从静态注册表返回 27 个工具（带 MCP risk annotations）；**不启动 GUI**。
 - `tools/call`：第一次调用时才 `ensureInstance()`：读 `runtime.json` → `GET /v1/health`；失败则 `spawn browser-use.exe --serve`（detached），最多等 15s；然后 `POST /v1/call`。
 - `notifications/cancelled`：取消对应的 HTTP 请求。
 - stdout 只输出 JSON-RPC；日志全部走 stderr/文件。
@@ -1400,10 +1402,12 @@ browser_use/
 ├── main.go                      # 模式分发：GUI / mcp / cli / run
 ├── internal/
 │   ├── app/
-│   │   ├── app.go               # mygo.App、单实例、窗口、菜单
-│   │   ├── view.go              # 标签栏/工具栏/状态栏/活动抽屉
-│   │   ├── mask.go              # Agent 蒙板、Take over、输入锁开关
-│   │   └── shortcuts.go
+│   │   ├── app.go               # mygo.App、单实例、窗口、托盘、导航动作
+│   │   ├── view.go              # Lobe UI：标题栏/工具栏/状态栏/蒙版/活动面板
+│   │   ├── theme.go             # 界面体系说明；每帧 theme.Apply(c) 选亮/暗 Token
+│   │   ├── icon.go              # 窗口/托盘图标
+│   │   ├── session.go           # 会话恢复
+│   │   └── tray.go              # 托盘菜单与 MCP 配置复制
 │   ├── browser/
 │   │   ├── manager.go           # TabManager
 │   │   ├── tab.go               # Tab + 串行队列
@@ -1425,7 +1429,7 @@ browser_use/
 │   │   └── run.go               # Run(ctx, Request) → Result
 │   ├── control/
 │   │   ├── server.go            # HTTP + token + 路由（含 /v1/script）
-│   │   ├── registry.go          # 20 个工具定义（唯一事实来源）
+│   │   ├── registry.go          # 27 个工具定义（唯一事实来源）
 │   │   ├── execute.go           # 参数校验/分发/错误映射
 │   │   ├── events.go            # 环形缓冲 + 长轮询
 │   │   └── auth.go
@@ -1769,6 +1773,13 @@ go test ./...
     "downloads_subdir": "downloads"
   },
   "control": {"mask": true, "idle_release_ms": 120000, "dim": 20},
+  "proxy": {
+    "mode": "system",
+    "server": "",
+    "bypass": ["localhost", "127.0.0.1"],
+    "username": "",
+    "password": ""
+  },
   "script": {
     "enabled": true,
     "max_source_bytes": 262144,

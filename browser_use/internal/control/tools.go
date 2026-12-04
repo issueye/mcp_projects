@@ -3,6 +3,7 @@ package control
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"browseruse/internal/audit"
@@ -685,6 +686,69 @@ func (s *Server) execute(ctx context.Context, client, name string, raw json.RawM
 		default:
 			return nil, &browser.Error{Code: browser.CodeBadRequest, Message: "unknown control action: " + req.Action}
 		}
+	case "events":
+		var req struct {
+			After     uint64   `json:"after"`
+			Kinds     []string `json:"kinds"`
+			TimeoutMS int      `json:"timeout_ms"`
+		}
+		if err := decodeArgs(raw, &req); err != nil {
+			return nil, bad(err)
+		}
+		timeoutMS := req.TimeoutMS
+		if timeoutMS <= 0 {
+			timeoutMS = 30000
+		}
+		if timeoutMS > 120000 {
+			timeoutMS = 120000
+		}
+		var kinds map[string]bool
+		if len(req.Kinds) > 0 {
+			kinds = make(map[string]bool, len(req.Kinds))
+			for _, kind := range req.Kinds {
+				if kind = strings.TrimSpace(kind); kind != "" {
+					kinds[kind] = true
+				}
+			}
+			if len(kinds) == 0 {
+				kinds = nil
+			}
+		}
+		events, cursor := s.mgr.Events(ctx, req.After, time.Duration(timeoutMS)*time.Millisecond, kinds)
+		if events == nil {
+			events = []browser.Event{}
+		}
+		return &outcome{Data: map[string]any{"events": events, "cursor": cursor}, TabID: s.mgr.ActiveID()}, nil
+
+	case "proxy":
+		var req struct {
+			Action    string `json:"action"`
+			URL       string `json:"url"`
+			TimeoutMS int    `json:"timeout_ms"`
+		}
+		if err := decodeArgs(raw, &req); err != nil {
+			return nil, bad(err)
+		}
+		switch req.Action {
+		case "status", "":
+			return &outcome{Data: proxyStatus(s.cfg.Proxy), TabID: s.mgr.ActiveID()}, nil
+		case "test":
+			timeout := time.Duration(req.TimeoutMS) * time.Millisecond
+			if timeout <= 0 {
+				timeout = 8 * time.Second
+			}
+			if timeout > 30*time.Second {
+				timeout = 30 * time.Second
+			}
+			data, err := proxyTest(ctx, s.cfg.Proxy, req.URL, timeout)
+			if err != nil {
+				return nil, err
+			}
+			return &outcome{Data: data, TabID: s.mgr.ActiveID()}, nil
+		default:
+			return nil, &browser.Error{Code: browser.CodeBadRequest, Message: "unknown proxy action: " + req.Action}
+		}
+
 	default:
 		return nil, &browser.Error{Code: browser.CodeBadRequest, Message: "unknown tool: " + name, Hint: "see /v1/tools"}
 	}

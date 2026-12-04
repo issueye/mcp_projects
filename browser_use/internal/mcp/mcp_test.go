@@ -86,6 +86,17 @@ func TestServerExposesControlTools(t *testing.T) {
 		if got.InputSchema.Type != "object" {
 			t.Fatalf("%s schema type = %q", want.Name, got.InputSchema.Type)
 		}
+		ann, ok := control.ToolAnnotationsFor(want.Name)
+		if !ok {
+			t.Fatalf("%s 缺少 control annotations", want.Name)
+		}
+		if got.Annotations.Title != ann.Title ||
+			got.Annotations.ReadOnlyHint == nil || *got.Annotations.ReadOnlyHint != ann.ReadOnly ||
+			got.Annotations.DestructiveHint == nil || *got.Annotations.DestructiveHint != ann.Destructive ||
+			got.Annotations.IdempotentHint == nil || *got.Annotations.IdempotentHint != ann.Idempotent ||
+			got.Annotations.OpenWorldHint == nil || *got.Annotations.OpenWorldHint != ann.OpenWorld {
+			t.Fatalf("%s annotations = %+v, want %+v", want.Name, got.Annotations, ann)
+		}
 	}
 	tabs := byName["tabs"]
 	if tabs.InputSchema.Properties["action"] == nil {

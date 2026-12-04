@@ -27,6 +27,7 @@ type Config struct {
 	Server   ServerConfig   `json:"server"`
 	Agent    AgentConfig    `json:"agent"`
 	Control  ControlConfig  `json:"control"`
+	Proxy    ProxyConfig    `json:"proxy"`
 	Script   ScriptConfig   `json:"script"`
 	Session  SessionConfig  `json:"session"`
 	Security SecurityConfig `json:"security"`
@@ -103,6 +104,10 @@ func Default() Config {
 			DownloadsSubdir:  "downloads",
 		},
 		Control: ControlConfig{Mask: true, IdleReleaseMS: 120000, Dim: 20},
+		Proxy: ProxyConfig{
+			Mode:   ProxySystem,
+			Bypass: []string{"localhost", "127.0.0.1"},
+		},
 		Script: ScriptConfig{
 			Enabled: true, MaxSourceBytes: 262144, TimeoutMS: 120000, MaxTimeoutMS: 300000,
 			MemoryLimitMB: 64, MaxOutputBytes: 32768, MaxActions: 200, MaxResultBytes: 65536,
@@ -171,6 +176,7 @@ func normalize(cfg *Config) {
 	if cfg.Control.Dim <= 0 {
 		cfg.Control.Dim = 20
 	}
+	normalizeProxy(&cfg.Proxy)
 	if cfg.Script.MaxSourceBytes <= 0 {
 		cfg.Script.MaxSourceBytes = 262144
 	}

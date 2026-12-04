@@ -1,6 +1,6 @@
 ---
 name: browser-use
-description: 使用 browser-use MCP 浏览器工具的操作规范。当 status / tabs / navigate / snapshot / click / type / read / script / screenshot / wait / network / console 等浏览器工具可用，且任务需要在真实网页里导航、填表、点击、抓取内容、截图、调试前端或复用登录状态时使用本技能。
+description: 使用 browser-use MCP 浏览器工具的操作规范。当 status / tabs / navigate / snapshot / click / type / read / script / screenshot / wait / network / console / events / proxy 等浏览器工具可用，且任务需要在真实网页里导航、填表、点击、抓取内容、截图、调试前端或复用登录状态时使用本技能。
 ---
 
 # browser-use 网页操作 MCP
@@ -82,6 +82,8 @@ status                      # 版本/控制状态/活动 tab/下载目录
 | `downloads` | 列出已完成的下载 | 只读 |
 | `dialogs` | 处理 alert/confirm/prompt | 页面弹窗已被拦截；`action=list/clear/accept/dismiss` |
 | `control` | 释放/查看租约与蒙板 | `action=release/state` |
+| `events` | 长轮询新标签/导航/下载/接管/人工活跃事件 | `after`（上次 cursor）、`kinds[]`、`timeout_ms`；超时返回空事件，不是错误 |
+| `proxy` | 查看/测试网络代理 | `action=status/test`、`url`、`timeout_ms`；手动/直连模式仅 Windows WebView2 生效 |
 
 ## 安全与边界
 
@@ -93,6 +95,8 @@ status                      # 版本/控制状态/活动 tab/下载目录
   代码字符串，也不要用来绕过同源/权限限制。
 - **Cookie / storage / 剪贴板类数据敏感**：不要回显完整值，不要跨站点复用登录态，
   除非用户明确要求。
+- **代理凭据**：`proxy` 工具只返回 `auth` 布尔值，不回显用户名/密码；不要把凭据
+  写进回复或脚本。代理配置在启动时应用，修改后需要重启应用。
 - **页面弹窗不要盲目接受**：先 `dialogs` 看内容；`accept` 可能触发购买/删除。
 - 任务结束调用 `control release`，避免长期占用浏览器和蒙板。
 
