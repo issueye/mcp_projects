@@ -8,7 +8,7 @@
 | 目录 | Go module | 角色 | MCP 传输 | 工具数 |
 |---|---|---|---|---|
 | `adago_design` | `adagodesign` | 设计体系 + 无限画布 | HTTP `/mcp` + stdio | 36 |
-| `browser_use` | `browseruse` | 桌面浏览器（agent 用） | stdio + HTTP `/mcp` | 25 |
+| `browser_use` | `browseruse` | 桌面浏览器（agent 用） | stdio + HTTP `/mcp` | 27 |
 | `computer_use` | `computeruse` | Windows 桌面操作与蒙板 | stdio + HTTP `/mcp` | 26 |
 | `mem_go` | `mem_go` | 长期记忆（向量库） | stdio | 7 |
 | `ada_link` | `github.com/learningdog1/ada_link` | MyGo 跨进程原生 UI 嵌入库 | 非 MCP | — |
@@ -124,8 +124,8 @@ go vet ./internal/mcp
 | computer_use | `computer-use mcp --spawn` | `computer-use mcp --http --port 8767` |
 | mem_go | `memmcp` | 无 |
 
-- browser-use HTTP 可用 `BROWSER_USE_MCP_TOKEN` / `--token` 加 Bearer 鉴权；
-  `/healthz` 不鉴权。
+- browser-use HTTP MCP 默认要求 Bearer token：`--token` / `BROWSER_USE_MCP_TOKEN`，
+  未指定时自动生成并写入 `mcp-http.json`；`--no-auth` 才关闭鉴权。`/healthz` 不鉴权。
 - computer-use 的 HTTP API token 用 `COMPUTER_USE_TOKEN` / `--token`；MCP 代理会把
   token 透传给本地 API。
 - adago 的 stdio 与 HTTP 共用同一实例的 `Store` / `TaskQueue`；同数据目录只允许
@@ -136,7 +136,16 @@ go vet ./internal/mcp
 - `adago_design`：体系数据的单一真源是 `internal/design/data/*.json`；
   改体系/Token 后跑 `go test ./internal/design`，不要手改导出产物。
 - `browser_use`：`internal/script/prelude.js` 与 `internal/control` 的工具有契约关系；
-  改脚本 API 时同步检查 `internal/script` 测试与工具说明。
+  改脚本 API 时同步检查 `internal/script` 测试与工具说明。新增/改名工具时在
+  `internal/control/annotations.go` 补 MCP 风险标注（只读/破坏性/幂等/开放世界），
+  `TestToolAnnotations` 会拦住漏项。
+- `browser_use` 代理：`system`/`direct`/`manual` 在 Windows 启动时通过
+  `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 生效；凭据只走 auth handler，
+  不要写日志或工具结果，改 `config.ProxyConfig` 时同步 `proxy` 工具与 README。
+- `browser_use` 界面：窗口用 Lobe UI（`github.com/lobehub/lobe-mygo`）绘制，
+  `internal/app/view.go` 每帧先 `theme.Apply(c)`，控件与颜色一律走
+  `theme.TokensOf(c)`；不要恢复自绘色板。改标题栏/工具栏/状态条高度常量时，
+  同步检查 `chromeTop` 以及蒙版、活动面板的定位。
 - `computer_use`：所有坐标是物理像素；截图与输入都走同一坐标系，改动时不要引入
   DPI 缩放偏差。
 - `mem_go`：`mem_go.db` 是本地向量库，替换嵌入模型/维度前先读 README 的维度隔离
