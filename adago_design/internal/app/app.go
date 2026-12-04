@@ -173,8 +173,10 @@ func (s *Server) Stop(ctx context.Context) error {
 
 // ArtboardSizeResolver 是 canvas.Store.ArtboardSize 的注入实现（桥接 design 包）。
 //
-// 组件卡片的宽度来自画板，高度由客户端实测回写；整页稿的高度取画板的
-// BodyHeight（与 design.ComposeScreen 的创建口径一致），而不是含状态栏的整高。
+// 返回值只用来纠正宽度：高度是**下限**，重同步只补不足、不压缩（节点高度是
+// 客户端实测值，整页稿常比画板高）。组件卡片的宽度来自画板，高度由客户端实测
+// 回写；整页稿的高度下限取画板的 BodyHeight（与 design.ComposeScreen 的创建
+// 口径一致），而不是含状态栏的整高。
 func ArtboardSizeResolver(artboardID, kind string) (int, int, bool) {
 	ab, ok := design.GetArtboard(artboardID)
 	if !ok {

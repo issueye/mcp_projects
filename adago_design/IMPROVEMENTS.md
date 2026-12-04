@@ -1205,7 +1205,7 @@ staticcheck ./...
 | 3 | ES 模块在 Windows 上可能被注册表映射成 `text/plain` 而被浏览器拒绝 | 静态资源显式写 `Content-Type`（js/mjs/css）+ `TestStaticModuleMIME` 回归 | `canvas/server.go` |
 | 4 | 关系计算用 AABB：旋转元素尺寸虚高 √2、框是轴对齐的、滚动出界的元素仍会画到卡片外；iframe 原点用常数 `HEAD_H`，有系统性 ~1px 漂移 | **四边形几何**：`geometry.js` 提供凸四边形距离/相交/包含（Sutherland–Hodgman）；`inspect.js` 按「AABB 中心 + 累积线性变换」重建旋转四边形（skew/裁剪时降级并标注近似）；iframe 原点改为实测 `getBoundingClientRect` 差值；滚出可视区/被裁剪的元素跳过标注；旋转场景只报边界距离与交集面积，不编造 ±1px 对齐 | `static/js/geometry.js`、`static/inspect.js` |
 | 5 | `IMPROVEMENTS §7.2` 承诺过 `relation_test` 但从未落地 | `internal/canvas/testdata/geometry.test.mjs`（8 组用例）+ `geometry_test.go` 代理执行，node 缺席时 skip | `canvas/testdata/`、`canvas/geometry_test.go` |
-| 6 | 画板切换不迁移尺寸，旧节点会与画板契约不一致（`nodeaudit` 会告警） | **显式重同步**：`canvas.ResyncArtboards` + MCP `canvas_resync_artboards` + `POST /api/artboards/resync`。组件只纠正宽度（高度由客户端实测），整页稿取 `BodyHeight`；未知画板逐条上报；有变化时合并为**一条** undo 记录。实现沿用依赖倒置：`Store.ArtboardSize` 由 `app.ArtboardSizeResolver` 注入，canvas 仍不引用 design | `canvas/artboard_resync.go`、`project_http.go`、`app/app.go`、`mcp/projects.go` |
+| 6 | 画板切换不迁移尺寸，旧节点会与画板契约不一致（`nodeaudit` 会告警） | **显式重同步**：`canvas.ResyncArtboards` + MCP `canvas_resync_artboards` + `POST /api/artboards/resync`。组件只纠正宽度（高度由客户端实测），整页稿取 `BodyHeight`（高度口径已由 §12.4 修正为「只增不减」）；未知画板逐条上报；有变化时合并为**一条** undo 记录。实现沿用依赖倒置：`Store.ArtboardSize` 由 `app.ArtboardSizeResolver` 注入，canvas 仍不引用 design | `canvas/artboard_resync.go`、`project_http.go`、`app/app.go`、`mcp/projects.go` |
 | 7 | 根仓 CI 的 `adago-design` job 没有 staticcheck 与生成物漂移门禁 | job 增加 `go run staticcheck@latest ./...`（现编同代，避开旧预编译二进制问题）与 `go generate + git diff --exit-code` | `.github/workflows/ci.yml` |
 
 ### 12.2 验证
@@ -1230,3 +1230,19 @@ staticcheck ./...
 - 根仓 CI 的 `adago-design` job 已接入 staticcheck（`go run @latest`，CI 侧编译，规避本机旧二进制）
   与 generate 漂移门禁；本机仍建议用 `go run` 而非旧版 `staticcheck` 可执行文件。
 - `icons.js` 仍是 `go:generate` 产出的经典脚本（模块化会改变精灵注入时序），通过 `icons-bridge.js` 转发。
+
+### 12.4 补丁：画板重同步不再压缩高度（2026-12-01）
+
+§12.1 第 6 项「整页稿取 `BodyHeight`」在真实画稿上会把稿件裁短：节点高度是客户端
+实测 / 作者设定的值，整页稿常比画板高（含状态栏或页眉，例如 iPhone 852 / 903、
+Web 936 / 951），而 `BodyHeight`（iPhone 764）只是 `design.ComposeScreen` 的创建口径。
+调用 `canvas_resync_artboards` 会把这些节点压回 764/900，页面底部直接被裁掉。
+
+- **改为「宽度按画板纠正、高度只增不减」**：画板及其推导高度只作**下限**补不足，
+  高于下限的实测 / 作者高度一律保留；组件高度仍完全由客户端实测回填（AutoHeight）。
+- 工具说明、README 工具表、`SKILL.md` 与 `ArtboardSize` / `ArtboardSizeResolver`
+  的注释同步改写，避免再次按「同时纠正宽高」理解。
+- 回归用例：`TestResyncArtboards` 增加「高于画板高度的整页稿不被压缩」；
+  MCP 用例增加 `393×903`（iphone-15 实测高度）调用后宽度变 393、高度保持 903。
+
+验证：`GOWORK=off go test ./internal/canvas ./internal/mcp`。

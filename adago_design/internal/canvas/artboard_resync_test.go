@@ -39,13 +39,18 @@ func TestResyncArtboards(t *testing.T) {
 		Title: "整页", Kind: KindScreen, Artboard: "web",
 		Width: 420, Height: 320, HTML: "<html><body>y</body></html>",
 	})
+	// 整页稿常比画板高（含状态栏/页眉）：实测/作者设定的高度不能被压缩。
+	tallScreen := addNode(t, s, pid, Node{
+		Title: "高整页", Kind: KindScreen, Artboard: "web",
+		Width: 420, Height: 900, HTML: "<html><body>z</body></html>",
+	})
 	note := addNode(t, s, pid, newTestNode("便签"))
 
 	res, err := s.ResyncArtboards(pid)
 	if err != nil {
 		t.Fatalf("resync: %v", err)
 	}
-	if res.Total != 3 || res.Changed != 2 || res.Skipped != 1 {
+	if res.Total != 4 || res.Changed != 3 || res.Skipped != 1 {
 		t.Fatalf("统计异常: %+v", res)
 	}
 
@@ -54,10 +59,15 @@ func TestResyncArtboards(t *testing.T) {
 	if gotComp.Width != 393 || gotComp.Height != 320 {
 		t.Fatalf("组件尺寸 = %dx%d，期望 393x320", gotComp.Width, gotComp.Height)
 	}
-	// 整页同时纠正宽高，高度取 BodyHeight（stub: 900-100）
+	// 整页宽度纠正；低于画板下限（stub BodyHeight=800）时补到下限
 	gotScreen, _ := s.Get(screen.ID)
 	if gotScreen.Width != 1440 || gotScreen.Height != 800 {
 		t.Fatalf("整页尺寸 = %dx%d，期望 1440x800", gotScreen.Width, gotScreen.Height)
+	}
+	// 高于画板的高度保留：只增不减，绝不压缩整页稿
+	gotTall, _ := s.Get(tallScreen.ID)
+	if gotTall.Width != 1440 || gotTall.Height != 900 {
+		t.Fatalf("高整页尺寸 = %dx%d，期望 1440x900（高度不得被压缩）", gotTall.Width, gotTall.Height)
 	}
 	// 无画板节点不动
 	gotNote, _ := s.Get(note.ID)
@@ -69,6 +79,33 @@ func TestResyncArtboards(t *testing.T) {
 	res2, err := s.ResyncArtboards(pid)
 	if err != nil || res2.Changed != 0 {
 		t.Fatalf("第二次 resync 应无变化: %+v (%v)", res2, err)
+	}
+}
+
+// 回归：早期的重同步把整页稿高度压回画板 BodyHeight（iPhone 903 → 764），
+// 页面底部被裁掉。高度是内容实测/作者设定值，只增不减。
+func TestResyncArtboardsDoesNotShrinkHeight(t *testing.T) {
+	s, _ := OpenStore("")
+	s.ArtboardSize = stubArtboards()
+	pid := newTestProject(t, s)
+	n := addNode(t, s, pid, Node{
+		Title: "整页", Kind: KindScreen, Artboard: "phone",
+		Width: 400, Height: 903, HTML: "<p>x</p>",
+	})
+
+	res, err := s.ResyncArtboards(pid)
+	if err != nil {
+		t.Fatalf("resync: %v", err)
+	}
+	if res.Changed != 1 || len(res.Nodes) != 1 {
+		t.Fatalf("结果异常: %+v", res)
+	}
+	if c := res.Nodes[0]; c.FromHeight != 903 || c.ToHeight != 903 || c.ToWidth != 393 {
+		t.Fatalf("高度被压缩: %+v", c)
+	}
+	got, _ := s.Get(n.ID)
+	if got.Width != 393 || got.Height != 903 {
+		t.Fatalf("节点尺寸 = %dx%d，期望 393x903", got.Width, got.Height)
 	}
 }
 

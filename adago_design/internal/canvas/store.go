@@ -165,8 +165,8 @@ type Store struct {
 	htmlDirty map[string]bool // 待写盘的节点正文（id -> true）
 
 	// ArtboardSize 由装配层注入（canvas 不引用 design）：按画板 ID 与节点种类
-	// 返回该节点应有的默认宽高；ok=false 表示画板未知。
-	// 见 artboard_resync.go 的显式重同步。
+	// 返回该节点的画板宽度与高度下限；ok=false 表示画板未知。
+	// 重同步只按它纠正宽度，高度只增不减（见 artboard_resync.go）。
 	ArtboardSize func(artboardID, kind string) (w, h int, ok bool)
 
 	undoStack []undoEntry // 撤销栈（仅内存，见 undo.go）

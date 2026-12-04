@@ -62,7 +62,7 @@ project_list / project_create          # 先拿到 project
 | `project_list` | 列项目/节点数/时间 | — |
 | `project_remove` | 删空项目 | `id`、`confirm=true` |
 | `project_canvas` | 设置项目画布比例/尺寸 | `project`、`ratio` 或 `width`/`height`、`free` |
-| `canvas_resync_artboards` | 按节点 artboard 重算宽高 | `project`（省略=全部） |
+| `canvas_resync_artboards` | 按节点 artboard 纠正宽度；**高度只增不减**（画板高度只是下限，不会压缩整页稿） | `project`（省略=全部） |
 
 ### 设计规范
 

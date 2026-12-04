@@ -113,9 +113,10 @@ func registerProjectTools(server *server.MCPServer, d Deps) {
 
 	registerMCPTool(server, &Tool{
 		Name: "canvas_resync_artboards",
-		Description: "按节点自身的 artboard 重新计算宽高（显式触发，可撤销）。" +
+		Description: "按节点自身的 artboard 纠正尺寸（显式触发，可撤销）。" +
 			"画板或画布比例切换**不会**自动迁移已有节点尺寸；需要统一尺寸时显式调用。" +
-			"组件只纠正宽度（高度由画布实测回写），整页稿同时纠正宽高；project 省略时处理全部项目。",
+			"只纠正宽度；高度只增不减（画板高度只是下限，客户端实测/作者设定的更高高度保留，压缩会裁掉整页稿）；" +
+			"project 省略时处理全部项目。",
 	}, canvasResyncArtboardsTool(d))
 }
 
@@ -155,6 +156,7 @@ func canvasResyncArtboardsTool(d Deps) Handler[canvasResyncArtboardsIn, canvasRe
 			sb.WriteString("未知画板（已跳过）：" + strings.Join(res.UnknownArtboards, " / ") + "\n")
 		}
 		sb.WriteString("这是一次可撤销的批量调整：canvas_undo 可整体回退。")
+		sb.WriteString("高度只增不减：只补足低于画板的下限，不会压缩已有稿件。")
 		return textResult(sb.String()), out, nil
 	}
 }

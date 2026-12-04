@@ -10,10 +10,11 @@ import (
 
 // 画板尺寸的显式重同步。
 //
-// 设计决定（IMPROVEMENTS §8.4 / §12.3）：切换画板或画布比例**不会**自动迁移已有
-// 节点尺寸 —— 那会把用户精心摆放的画布打乱。这里提供一条显式通路：
-// 由 Agent 或用户主动调用，按节点自己的 artboard 重新计算宽高，并压入一条
-// 可撤销的批量历史。
+// 设计决定（IMPROVEMENTS §8.4 / §12.3 / §12.4）：切换画板或画布比例**不会**自动迁移
+// 已有节点尺寸 —— 那会把用户精心摆放的画布打乱。这里提供一条显式通路：
+// 由 Agent 或用户主动调用，按节点自己的 artboard 纠正宽度，并压入一条可撤销的
+// 批量历史。高度只增不减：节点高度是内容实测值（整页稿常高于画板，因为正文包含
+// 状态栏/页眉等），服务端拿不到文档真实高度，压缩会把整页稿裁掉。
 //
 // 依赖倒置：canvas 不引用 design，画板解析函数由装配层注入（与 CatalogSource 同理）。
 
@@ -41,13 +42,15 @@ type ResyncResult struct {
 	Nodes            []NodeSizeChange `json:"nodes"`
 }
 
-// ResyncArtboards 按节点自身的 artboard 重算宽高。
+// ResyncArtboards 按节点自身的 artboard 纠正尺寸。
 //
 // 规则：
 //   - 只处理 artboard 非空的节点；无画板的节点（便签/分组框/自由文本）跳过。
-//   - 组件（KindComponent）只纠正宽度：高度由客户端实测回写（AutoHeight），
-//     写死一个服务端高度会立刻被下一次测高覆盖。
-//   - 其余画板节点（如整页 screen）同时纠正宽高。
+//   - 宽度按画板纠正。
+//   - 高度只增不减：低于画板高度的节点补到画板高度（画板高度只是下限）；
+//     客户端实测/作者设定的更高值一律保留 —— 服务端不知道文档真实高度，
+//     压缩会把整页稿裁掉（整页稿常比画板高，例如含状态栏或页眉）。
+//   - 组件（KindComponent）高度完全由客户端实测回写（AutoHeight），一律不动。
 //   - 未知画板不报错，逐条记入 UnknownArtboards，便于模型自纠。
 //   - 有变化时合并为**一条** undo 记录：一次撤销即恢复全部节点尺寸。
 func (s *Store) ResyncArtboards(projectID string) (ResyncResult, error) {
@@ -90,9 +93,11 @@ func (s *Store) ResyncArtboards(projectID string) (ResyncResult, error) {
 			}
 			continue
 		}
-		toW, toH := w, h
-		if n.Kind == KindComponent {
-			toH = n.Height // 高度由客户端实测回写，这里只纠正宽度
+		// 宽度按画板纠正；高度只增不减 —— 见函数说明。组件高度由客户端实测，
+		// 不动。
+		toW, toH := w, n.Height
+		if n.Kind != KindComponent && n.Height < h {
+			toH = h
 		}
 		if n.Width == toW && n.Height == toH {
 			continue

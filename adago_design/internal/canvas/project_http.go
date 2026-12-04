@@ -210,8 +210,9 @@ type resyncArtboardsIn struct {
 	Project string `json:"project,omitempty"` // 空 = 全部项目
 }
 
-// handleResyncArtboards 按节点自身的 artboard 重算宽高（显式触发，可撤销）。
-// 画板/比例切换本身不会自动迁移尺寸，见 artboard_resync.go 的设计说明。
+// handleResyncArtboards 按节点自身的 artboard 纠正尺寸（显式触发，可撤销）：
+// 只纠正宽度，高度只增不减。画板/比例切换本身不会自动迁移尺寸，见
+// artboard_resync.go 的设计说明。
 func (s *Server) handleResyncArtboards(w http.ResponseWriter, r *http.Request) {
 	var in resyncArtboardsIn
 	if !decodeBody(w, r, &in) {
