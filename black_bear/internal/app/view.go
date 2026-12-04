@@ -16,11 +16,18 @@ import (
 	"github.com/lobehub/lobe-mygo/pkg/theme"
 )
 
+// 标题栏与页面头的固定高度。两处都按内容排版,这里只保证不塌陷。
+const (
+	titleBarMinH = 44
+	pageHeaderH  = 56
+)
+
 // view 是 MyGo 每帧调用的入口。
 //
-// 第一行必须是 theme.Apply(c):它按系统明暗挑主题,后面所有 tk.* 才取到对的值。
+// 第一行必须是 appTheme.Apply(c):它按系统明暗挑"墨 · 纸"这套黑白 Token,
+// 后面所有 tk.* 才取到对的值(见 theme.go)。
 func (a *App) view(c *ui.Context) {
-	theme.Apply(c)
+	appTheme.Apply(c)
 	tk := theme.TokensOf(c)
 
 	a.notify(c)
@@ -33,6 +40,8 @@ func (a *App) view(c *ui.Context) {
 
 	// 弹窗与确认框画在最上层;Toast 再压在它们上面,保证"结果"能被看见。
 	a.callDialog(c)
+	a.addDialog(c)
+	a.groupDialog(c)
 	feedback.ToastHost(c, feedback.ToastHostProps{Placement: feedback.ToastBottomRight})
 }
 
@@ -63,47 +72,59 @@ func (a *App) notify(c *ui.Context) {
 func (a *App) titleBar(c *ui.Context, tk *theme.Tokens) {
 	bar := c.TitleBar()
 	h := bar.Height
-	if h < 40 {
-		h = 40
+	if h < titleBarMinH {
+		h = titleBarMinH
 	}
 	// macOS 的红绿灯在左,Windows/Linux 的按钮在右:两侧都让出原生控件。
-	left := float32(8)
+	left := float32(10)
 	if bar.Left > 0 {
-		left = bar.Left + 8
+		left = bar.Left + 10
 	}
 
-	ui.Row(c).Height(h).Padding(0, bar.Right+8, 0, left).Gap(8).AlignItems(ui.Center).
-		Background(tk.BgLayout).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
+	ui.Row(c).Height(h).Padding(0, bar.Right+10, 0, left).Gap(12).AlignItems(ui.Center).
+		Background(tk.BgContainer).BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).
 		DragWindow().Children(func() {
-		display.Avatar(c, "black_bear", display.AvatarProps{
-			Size: 22, Shape: display.AvatarSquare, Fallback: display.AvatarText,
-		})
-		display.Text(c, "black_bear", display.TextProps{Strong: true, FontSize: 12})
-		display.Tag(c, "MCP + SKILL", display.TagProps{
-			Size: theme.Small, Variant: display.TagOutlined, Color: display.TagInfo,
-		})
-
-		ui.Row(c).Grow(1).Justify(ui.Center).Children(func() {
-			field.SearchBar(c, &a.query, field.SearchBarProps{
-				Placeholder: "搜索 MCP 或 SKILL…",
-				ShortKey:    "mod+k",
-				Size:        theme.Small,
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			a.brandMark(c, tk)
+			display.Text(c, "black_bear", display.TextProps{Strong: true, FontSize: 14})
+			display.Tag(c, "本地 MCP · SKILL", display.TagProps{
+				Size: theme.Small, Variant: display.TagBorderless, Color: display.TagGray,
 			})
 		})
 
-		spin := a.scanning
-		refresh := action.ActionIcon(c, lucide.RotateCw(), action.ActionIconProps{
-			Variant:   action.ActionIconBorderless,
-			BlockSize: 28,
-			GlyphSize: 14,
-			Title:     "重新扫描",
+		// 搜索框在大屏上居中且不无限拉宽:过宽会让"搜索"看起来像主内容。
+		ui.Row(c).Grow(1).Justify(ui.Center).Children(func() {
+			ui.Row(c).Grow(1).MaxWidth(440).MinWidth(180).Children(func() {
+				field.SearchBar(c, &a.query, field.SearchBarProps{
+					Placeholder: "搜索 MCP 或 SKILL…",
+					ShortKey:    "mod+k",
+					Size:        theme.Small,
+				})
+			})
 		})
-		if spin {
-			refresh.Disabled(true)
-		}
-		if refresh.Clicked() {
-			a.reload()
-		}
+
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			refresh := action.ActionIcon(c, lucide.RotateCw(), action.ActionIconProps{
+				Variant:   action.ActionIconBorderless,
+				BlockSize: 30,
+				GlyphSize: 14,
+				Title:     "重新扫描",
+			})
+			if a.scanning {
+				refresh.Disabled(true)
+			}
+			if refresh.Clicked() {
+				a.reload()
+			}
+		})
+	})
+}
+
+// brandMark 是窗口左上角的"bb"字标：墨块 + 纸字，和小熊爪图标同义，
+// 但在 24px 见方里更清晰（设计稿 v1.2 起的画法）。
+func (a *App) brandMark(c *ui.Context, tk *theme.Tokens) {
+	ui.Row(c).Size(26, 26).Radius(6).Background(tk.Primary).Center().Children(func() {
+		ui.Text(c, "bb").FontSize(11).FontWeight(600).TextColor(tk.PrimaryForeground)
 	})
 }
 
@@ -112,7 +133,7 @@ func (a *App) titleBar(c *ui.Context, tk *theme.Tokens) {
 func (a *App) body(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
 		a.sideNav(c, tk)
-		ui.Column(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
 			switch a.activePage {
 			case pageMCP:
 				a.mcpPage(c, tk)
@@ -120,42 +141,65 @@ func (a *App) body(c *ui.Context, tk *theme.Tokens) {
 				a.skillPage(c, tk)
 			case pageLibrary:
 				a.libraryPage(c, tk)
+			case pageGroups:
+				a.groupsPage(c, tk)
 			case pageSettings:
 				a.settingsPage(c, tk)
 			default:
 				a.libraryPage(c, tk)
 			}
 		})
-		a.detailPanel(c, tk)
+		// 详情面板只服务有"选中项"的页面;库/设置页不留空白栏,
+		// 连选中项都没有时(空库/扫描不到)也整页铺满。
+		if pageHasDetail(a.activePage) && a.pageHasSelection() {
+			a.detailPanel(c, tk)
+		}
 	})
 }
 
 // sideNav 是左侧可折叠导航。List 的 Collapse 跟随 SideNavState.Collapse,
 // 折叠时行会滑成只有图标的方块。
+//
+// 品牌名只放在标题栏一处;这里放一个"视图"小标题 + 四项导航 + 数据目录,
+// 折叠后只剩图标栏与顶部的小熊标记,不再出现被截断的路径文字。
 func (a *App) sideNav(c *ui.Context, tk *theme.Tokens) {
-	layout.DraggableSideNav(c, &a.navWidth, &a.navExpanded, layout.DraggableSideNavProps{
-		MinWidth:                56,
-		ShowHandleWhenCollapsed: true,
-	}, func(nav layout.SideNavState) {
-		ui.Column(c).Fill().Background(tk.BgElevated).Children(func() {
-			if nav.Expanded {
-				ui.Column(c).Padding(8, 8).Gap(8).Children(func() {
-					display.Text(c, "black_bear", display.TextProps{
-						Strong: true, FontSize: 13, Rows: 1,
-					})
-					display.Text(c, a.dataDir, display.TextProps{
-						FontSize: 10, Type: display.TextSecondary, Rows: 2,
-					})
-				})
-				layout.Divider(c, layout.DividerProps{})
-			}
+	items := []display.ListItem{
+		{Key: pageMCP, Label: "MCP 服务", Extra: fmt.Sprintf("%d", len(a.servers)), Icon: lucide.Plug()},
+		{Key: pageSkill, Label: "SKILL", Extra: fmt.Sprintf("%d", len(a.skills)), Icon: lucide.BookOpen()},
+		{Key: pageLibrary, Label: "库", Extra: fmt.Sprintf("%d", a.libStats.MCPServers+a.libStats.Skills), Icon: lucide.Library()},
+		{Key: pageGroups, Label: "配置组", Extra: fmt.Sprintf("%d", len(a.groups)), Icon: lucide.Grid2X2()},
+		{Key: pageSettings, Label: "设置", Icon: lucide.Settings()},
+	}
 
-			items := []display.ListItem{
-				{Key: pageMCP, Label: "MCP 服务", Description: fmt.Sprintf("%d 个", len(a.servers)), Icon: lucide.Plug()},
-				{Key: pageSkill, Label: "SKILL", Description: fmt.Sprintf("%d 个", len(a.skills)), Icon: lucide.BookOpen()},
-				{Key: pageLibrary, Label: "库", Icon: lucide.Library()},
-				{Key: pageSettings, Label: "设置", Icon: lucide.Settings()},
+	layout.DraggableSideNav(c, &a.navWidth, &a.navExpanded, layout.DraggableSideNavProps{
+		MinWidth:                64,
+		ShowHandleWhenCollapsed: true,
+		// 用白面填充整列：默认的 BgLayout 会和主区canvas同色，左栏看起来"没到底"。
+		Background: tk.BgContainer,
+		Header: func(nav layout.SideNavState) {
+			if nav.Expanded {
+				display.Text(c, "视图", display.TextProps{
+					FontSize: 10, Type: display.TextSecondary,
+				}).Margin(12, 12, 4, 10)
+				return
 			}
+			ui.Row(c).Height(36).Center().Children(func() { a.brandMark(c, tk) })
+		},
+		Footer: func(nav layout.SideNavState) {
+			if !nav.Expanded {
+				return
+			}
+			layout.Divider(c, layout.DividerProps{})
+			a.dataDirFooter(c, tk)
+		},
+	}, func(nav layout.SideNavState) {
+		// 展开时留 8px 内边距；收缩成图标栏时去掉左右内边距，
+		// 让 List 自己按 RailWidth 把图标居中，否则会被内边距挤到左边。
+		pad := float32(8)
+		if !nav.Expanded || nav.Collapse > 0.5 {
+			pad = 0
+		}
+		ui.Column(c).Fill().Padding(pad).Children(func() {
 			if clicked := display.List(c, display.ListProps{
 				Items:     items,
 				Active:    a.activePage,
@@ -165,47 +209,71 @@ func (a *App) sideNav(c *ui.Context, tk *theme.Tokens) {
 			}); clicked != "" {
 				a.activePage = clicked
 			}
-
-			ui.Row(c).Grow(1)
-
-			if nav.Expanded {
-				layout.Divider(c, layout.DividerProps{})
-				ui.Column(c).Padding(8, 8).Gap(4).Children(func() {
-					display.Text(c, "数据目录", display.TextProps{
-						FontSize: 10, Type: display.TextSecondary,
-					})
-					display.Tag(c, clip(a.dataDir, 28), display.TagProps{
-						Size: theme.Small, Variant: display.TagBorderless, Icon: lucide.Folder(),
-					})
-				})
-			}
 		})
+	})
+}
+
+// dataDirFooter 显示当前数据目录,并给一个复制按钮。
+// 路径常常比侧栏宽,这里允许换行显示两行,不再二次截断。
+func (a *App) dataDirFooter(c *ui.Context, tk *theme.Tokens) {
+	ui.Row(c).Padding(10, 10).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Icon(c, lucide.Folder()).FontSize(13).TextColor(tk.TextTertiary)
+		ui.Column(c).Grow(1).Gap(1).Children(func() {
+			display.Text(c, "数据目录", display.TextProps{FontSize: 10, Type: display.TextSecondary})
+			display.Text(c, a.dataDir, display.TextProps{
+				FontSize: 10, Code: true, Type: display.TextSecondary, Rows: 2,
+			})
+		})
+		action.CopyButton(c, a.dataDir, action.CopyButtonProps{Size: theme.Small})
 	})
 }
 
 // ---- 页面 ------------------------------------------------------------------
 
 func (a *App) mcpPage(c *ui.Context, tk *theme.Tokens) {
-	a.pageHeader(c, tk, "MCP 服务", "本机 mcp.json 里发现的 MCP server,以及自建库里的副本。", lucide.Plug())
+	a.pageHeader(c, tk, "MCP 服务", "本机 mcp.json 里发现的 MCP server,以及自建库里的副本。", lucide.Plug(), func() {
+		display.Tag(c, fmt.Sprintf("%d 个", len(a.servers)), display.TagProps{
+			Size: theme.Small, Variant: display.TagOutlined, Color: display.TagGray, Icon: lucide.Plug(),
+		})
+		if action.Button(c, "添加 MCP", action.ButtonProps{Size: theme.Small}).Clicked() {
+			a.openAddForm()
+		}
+	})
 
 	list := a.filterMCP()
 	if len(list) == 0 {
 		if len(a.servers) == 0 {
 			a.emptyState(c, tk, lucide.Plug(), "还没有扫描到 MCP",
-				"检查 ~/.adago/mcp.json 是否存在,或用 -data 指定数据目录后重启。")
+				"检查 ~/.adago/mcp.json 是否存在,或用 -data 指定数据目录后重启。", func() {
+					ui.Row(c).Gap(8).Children(func() {
+						if action.Button(c, "重新扫描", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
+							a.reload()
+						}
+						if action.Button(c, "去设置页", action.ButtonProps{Size: theme.Small}).Clicked() {
+							a.activePage = pageSettings
+						}
+					})
+				})
 		} else {
 			a.emptyState(c, tk, lucide.Search(), "没有匹配的 MCP",
 				fmt.Sprintf("当前搜索 %q 没有命中 %d 个 MCP 中的任何一个;清空搜索框可看全部。",
-					a.query, len(a.servers)))
+					a.query, len(a.servers)), func() {
+					if action.Button(c, "清空搜索", action.ButtonProps{Size: theme.Small}).Clicked() {
+						a.query = ""
+					}
+				})
 		}
 		return
 	}
 
 	area := layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical, Fade: true}, func() {
-		ui.Column(c).Padding(6, 12, 16, 12).Gap(6).Children(func() {
+		ui.Column(c).Padding(10, 14, 18, 14).Gap(6).Children(func() {
 			items := make([]display.ListItem, 0, len(list))
 			for _, s := range list {
-				desc := s.Transport + " · " + clip(endpoint(s), 64)
+				desc := s.Transport + " · " + clipPath(endpoint(s), 72)
+				if s.SourceKind == model.SourceKindLibrary {
+					desc += " · 库副本"
+				}
 				items = append(items, display.ListItem{
 					Key:         s.ID,
 					Label:       s.ID,
@@ -229,45 +297,60 @@ func (a *App) mcpPage(c *ui.Context, tk *theme.Tokens) {
 }
 
 func (a *App) skillPage(c *ui.Context, tk *theme.Tokens) {
-	a.pageHeader(c, tk, "SKILL", "磁盘上的 SKILL.md 与自建库里的副本,含校验结果。", lucide.BookOpen())
+	a.pageHeader(c, tk, "SKILL", "磁盘上的 SKILL.md 与自建库里的副本,含校验结果。", lucide.BookOpen(), func() {
+		display.Tag(c, fmt.Sprintf("%d 个", len(a.skills)), display.TagProps{
+			Size: theme.Small, Variant: display.TagOutlined, Color: display.TagGray, Icon: lucide.BookOpen(),
+		})
+		action.Segmented(c, &a.skillFilter, []string{"全部", "仅有 issue"}, action.SegmentedProps{
+			Variant: action.SegmentedOutlined, Size: theme.Small,
+		})
+	})
 
 	list := a.filterSkills()
 	if len(list) == 0 {
 		if len(a.skills) == 0 {
 			a.emptyState(c, tk, lucide.BookOpen(), "还没有扫描到 SKILL",
-				"把 skillRoots 配到设置页,或先用「导入 skill 目录」把现有 skill 收进库。")
+				"把 skillRoots 配到设置页,或先用「导入 skill 目录」把现有 skill 收进库。", func() {
+					ui.Row(c).Gap(8).Children(func() {
+						if action.Button(c, "去设置页", action.ButtonProps{Size: theme.Small}).Clicked() {
+							a.activePage = pageSettings
+						}
+						if action.Button(c, "去库页导入", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
+							a.activePage = pageLibrary
+						}
+					})
+				})
 		} else {
-			a.emptyState(c, tk, lucide.Search(), "没有匹配的 SKILL",
-				fmt.Sprintf("当前搜索 %q 没有命中 %d 个 SKILL 中的任何一个;清空搜索框可看全部。",
-					a.query, len(a.skills)))
+			a.emptyState(c, tk, lucide.Search(), "没有符合条件的 SKILL",
+				"当前搜索与「仅有 issue」筛选把全部条目都过滤掉了;清除条件即可看全部。", func() {
+					if action.Button(c, "清除筛选", action.ButtonProps{Size: theme.Small}).Clicked() {
+						a.query = ""
+						a.skillFilter = 0
+					}
+				})
 		}
 		return
 	}
 
 	area := layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical, Fade: true}, func() {
-		ui.Column(c).Padding(6, 12, 16, 12).Gap(6).Children(func() {
+		ui.Column(c).Padding(10, 14, 18, 14).Gap(6).Children(func() {
 			items := make([]display.ListItem, 0, len(list))
 			for _, s := range list {
-				errs, warns := issueCount(s.Issues)
-				extra := "无 issue"
-				danger := false
-				switch {
-				case errs > 0:
-					extra = fmt.Sprintf("%d error", errs)
-					danger = true
-				case warns > 0:
-					extra = fmt.Sprintf("%d warn", warns)
-				}
+				label, danger := issueSummary(s.Issues)
 				name := s.Name
 				if name == "" {
 					name = s.ID
 				}
+				desc := clip(s.Description, 80)
+				if s.SourceKind == model.SourceKindLibrary {
+					desc += " · 库副本"
+				}
 				items = append(items, display.ListItem{
 					Key:         s.ID,
 					Label:       name,
-					Description: clip(s.Description, 60),
+					Description: desc,
 					Icon:        lucide.BookOpen(),
-					Extra:       extra,
+					Extra:       label,
 					Danger:      danger,
 				})
 			}
@@ -285,27 +368,68 @@ func (a *App) skillPage(c *ui.Context, tk *theme.Tokens) {
 	area.Grow(1).FillWidth()
 }
 
-// pageHeader 是页面顶部的标题条:图标 + 标题 + 一句说明。
-func (a *App) pageHeader(c *ui.Context, tk *theme.Tokens, title, desc string, icon *ui.SVG) {
-	ui.Row(c).Height(52).PaddingX(14).Gap(8).AlignItems(ui.Center).
+// pageHeader 是页面顶部的标题条:图标 + 标题 + 一句说明 + 右侧动作。
+// actions 为 nil 时不画右侧区域。
+func (a *App) pageHeader(c *ui.Context, tk *theme.Tokens, title, desc string, icon *ui.SVG, actions func()) {
+	ui.Row(c).MinHeight(pageHeaderH).PaddingX(16).PaddingY(8).Gap(10).AlignItems(ui.Center).
+		Background(tk.BgContainer).
 		BorderWidth(0, 0, 1, 0).BorderColor(tk.BorderSecondary).Children(func() {
-		ui.Icon(c, icon).FontSize(16).TextColor(tk.Primary)
-		ui.Column(c).Gap(1).Children(func() {
-			display.Text(c, title, display.TextProps{Strong: true, FontSize: 14})
+		ui.Row(c).Size(30, 30).Radius(8).Background(tk.BgContainer).
+			BorderWidth(1).BorderColor(tk.Border).Center().Children(func() {
+			ui.Icon(c, icon).FontSize(15).TextColor(tk.Text)
+		})
+		ui.Column(c).Grow(1).Gap(1).Children(func() {
+			display.Text(c, title, display.TextProps{Strong: true, FontSize: 16})
 			display.Text(c, desc, display.TextProps{FontSize: 11, Type: display.TextSecondary, Rows: 1})
 		})
+		if actions != nil {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(actions)
+		}
 	})
 }
 
-// emptyState 是"这一页没有数据"的 Lobe Empty。不许白屏。
-func (a *App) emptyState(c *ui.Context, tk *theme.Tokens, icon *ui.SVG, title, desc string) {
+// emptyState 是"这一页没有数据"的 Lobe Empty。不许白屏;
+// action 里放下一步按钮(重新扫描 / 去设置 / 清空条件)。
+func (a *App) emptyState(c *ui.Context, tk *theme.Tokens, icon *ui.SVG, title, desc string, action func()) {
 	ui.Column(c).Grow(1).Center().Children(func() {
 		display.Empty(c, display.EmptyProps{
 			Icon:        icon,
 			Title:       title,
 			Description: desc,
+			Action:      action,
 		})
 	})
+}
+
+// issueSummary 把 issue 列表压成列表右端的短标签。
+func issueSummary(issues []model.Issue) (label string, danger bool) {
+	errs, warns := issueCount(issues)
+	switch {
+	case errs > 0:
+		return fmt.Sprintf("%d error", errs), true
+	case warns > 0:
+		return fmt.Sprintf("%d warn", warns), false
+	}
+	return "无 issue", false
+}
+
+// issueTag 把 issue 摘要画成详情头里的状态标签。
+func (a *App) issueTag(c *ui.Context, issues []model.Issue) {
+	errs, warns := issueCount(issues)
+	switch {
+	case errs > 0:
+		display.Tag(c, fmt.Sprintf("%d error", errs), display.TagProps{
+			Size: theme.Small, Variant: display.TagOutlined, Color: display.TagError,
+		})
+	case warns > 0:
+		display.Tag(c, fmt.Sprintf("%d warn", warns), display.TagProps{
+			Size: theme.Small, Variant: display.TagOutlined, Color: display.TagWarning,
+		})
+	default:
+		display.Tag(c, "通过", display.TagProps{
+			Size: theme.Small, Variant: display.TagBorderless, Color: display.TagSuccess,
+		})
+	}
 }
 
 func transportIcon(s model.MCPServer) *ui.SVG {

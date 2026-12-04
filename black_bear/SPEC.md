@@ -92,7 +92,7 @@ type Skill struct {
 ### 5.1 `internal/config`
 
 - 数据目录:显式 `-data` > 环境变量 `BLACK_BEAR_DATA` > `<UserHome>/.adago/black_bear`。
-- `config.json` 字段:`mcpFiles []string`(要扫描的 mcp.json 绝对路径)、
+- `config.json` 字段:`mcpFiles []string`(要扫描的 mcp.json 绝对路径)、`gatewayPort int`(配置组网关端口,缺省 8790)、
   `skillRoots []string`、`searchRoots []string`(按需递归找 SKILL.md 的目录)、
   `probeTimeoutSec int`(默认 20)、`callTimeoutSec int`(默认 60)、`maxScanDepth int`(默认 6)。
 - 缺省值:`mcpFiles` = `<home>/.adago/mcp.json`、`<home>/.adago/.adago/mcp.json`(存在才算);
@@ -167,34 +167,65 @@ type Skill struct {
 - 失败用 `toolError(code, msg, hint)`,**不要**把业务失败变成 JSON-RPC error。
 - 入口:`black-bear mcp`(stdio),`NewServer(deps)` 供单测用 `client.NewInProcessClient` 打。
 
+### 5.7 `internal/gateway`(配置组网关,`/mcp/{组名}`)
+
+配置组是库里 MCP 的具名集合,存在 `library.json` 的 `groups` 字段(`id/name/members/enabled/note`);
+网关随管理台进程启动,只绑 `127.0.0.1:{gatewayPort}`(缺省 8790)。每个启用中的组一个端点:
+
+| 传输 | 请求 |
+|---|---|
+| Streamable HTTP | `POST /mcp/{组名}`;带 `Mcp-Session-Id` 的 `GET` 用于服务端通知 |
+| SSE(legacy) | `GET /mcp/{组名}` 事件流;上行 `POST /mcp/{组名}/message` |
+| SSE 兼容别名 | `GET /mcp/{组名}/sse` |
+
+- 启动时逐个连接成员(stdio 起子进程、http 建连接),`Initialize` + `tools/list`,把工具注册到组
+  自己的 `MCPServer`;公开名固定 `<成员 id>__<工具名>`,跨成员同名冲突时**整个成员拒绝**(不注册半个)。
+- 成员失败不阻塞端点:继续服务其余成员;状态带 `running/degraded` 与每成员 `connected/tools/err`。
+- `tools/call` 转发到成员,失败返回 `isError` 文本 + 稳定码 `gateway.member_unreachable` /
+  `gateway.call_failed`;组未运行返回 404 + `gateway.group_not_running`。
+- 成员变化、启停、端口变更都会重建端点;旧 SSE 会话随之关闭。
+- 成员必须是库里的 id;导出组走 `store.ExportGroupMCP`(只写组成员,写前备份)。
+
 ## 6. UI 规格(`internal/app`,mygo + lobe-mygo)
 
-窗口 `1280x800`,标题 `black_bear · MCP & SKILL 管理台`;每帧首行 `theme.Apply(c)`,
-颜色与控件一律走 `theme.TokensOf(c)` 与 `lobe-mygo` 组件,**不许自绘色板**。
+窗口 `1280x800`,标题 `black_bear · MCP & SKILL 管理台`;视觉为黑白「墨 · 纸」主题
+(`internal/app/theme.go` 在 Lobe Token 上整体灰度化并覆盖墨/纸数值),每帧首行
+`appTheme.Apply(c)`,颜色与控件一律走 `theme.TokensOf(c)` 与 `lobe-mygo` 组件,**不许自绘色板**。
 
 布局(自上而下):
 
-1. **标题栏**(`c.TitleBar()`,自适应高度):Lobe Avatar 图标(无图标则字母 fallback)+
-   名称 + `Tag("MCP + SKILL")` + `field.SearchBar`(快捷键 `mod+k`,按 name/description/工具名过滤)+
+1. **标题栏**(`c.TitleBar()`,最小 44):「bb」字标(墨块 + 纸字) + 名称 + `Tag("本地 MCP · SKILL")` +
+   `field.SearchBar`(快捷键 `mod+k`,按当前页的 name/description/command/url 过滤)+
    刷新 `ActionIcon`。
-2. **主体**:左侧 `layout.DraggableSideNav`(280,可折叠),导航四项:
-   `MCP 服务`(`display.List` 行:`feedback.Badge` 状态点 + 名称 + id + transport 标签)、
-   `SKILL`、`库`、`设置`(底部放"数据目录"Tag)。
-3. **列表区**:`layout.ScrollArea` + `layout.Block` 行(名称、描述一行、右侧标签)。
-   空状态用 `display.Empty`(MCP 空:提示"先扫描或导入"),不许白屏。
-4. **详情区**:右侧 `layout.DraggablePanel`(默认 420,可拖宽)。
-   - MCP:transport/command/args/env 键名(值打码显示为 `***`)/url/来源文件/启用状态;
-     按钮 `连接并列出工具`(probe,运行中显示 `feedback.Spin`,结果列表可展开看 inputSchema)、
-     `调用工具`(Modal:选工具 + JSON 参数 `field.TextArea` → 二次确认 → 结果显示在详情底部
-     `display.Snippet`/`Highlighter` 或纯文本块)、`导入到库`。
-   - SKILL:name/description/路径/大小/mtime/issue 列表(`feedback.Alert` 按 error/warn 上色)、
-     `导入到库`、`校验`。
-5. **库页**:统计(条目数、备份数)、`导入 mcp.json`/`导入 skill 目录`/`导出`(用
-   `field.Upload` + `field.PickFiles` 选路径,或 `field.Input` 手输绝对路径,二选一即可)。
-6. **设置页**:`config.json` 的字段用 `field.Form` 风格逐项编辑(路径列表可加/删)、
-   `探测超时`(`field.InputNumber`)、保存按钮(写 config 后 Toast 成功)。
-7. **状态条**:库条目数 · 扫描到的 MCP 数 · 最近一次操作耗时 · 最近错误(红字截断)。
-8. 所有失败走 `feedback.Toast`(同一错误只弹一次),不许静默失败。
+2. **主体**:左侧 `layout.DraggableSideNav`(280,可折叠为图标栏):`视图` 小标题 +
+   导航五项(`MCP 服务` / `SKILL` / `库` / `配置组` / `设置`,行尾显示条目数)+ 底部"数据目录"
+   两行路径与复制按钮。
+3. **列表区**:`layout.ScrollArea`(Fade)+ `display.List`(Outlined、Compact)。页头是
+   图标 + 标题 + 一句说明 + 右侧动作(MCP:数量标签;SKILL:数量标签 + 「全部 / 仅有 issue」
+   `action.Segmented` 筛选)。空状态用 `display.Empty`,必须带下一步动作
+   (`重新扫描` / `去设置页` / `去库页导入` / `清除筛选`),不许白屏。
+4. **详情区**:右侧 `layout.DraggablePanel`(默认 420,可拖宽、可收起),**只在 MCP / SKILL / 配置组页出现**;库/设置页与没有选中项时不画,主区铺满。头部是图标 + 名称 + 标签 +
+   复制 + 收起,字段值带复制按钮。
+   - MCP:transport/启用标签、command/args/env 键名(值打码为 `***`)/url/来源文件;
+     按钮 `连接并列出工具`(probe,运行中显示 `feedback.Spin`,结果按工具分块列出,可展开
+     inputSchema)、`调用工具`(Modal:选工具 + 工具说明 + schema 折叠 + JSON 参数
+     `field.TextArea` → 二次确认 → 结果显示在详情底部纯文本块)、`导入到库`。
+   - SKILL:name/description/路径/大小/mtime/根目录/issue 列表(`feedback.Alert` 按 error/warn
+     上色)、`导入到库`、`校验`。
+5. **库页**:三块 `layout.Block` 统计卡(MCP / SKILL / 备份)+ 三张卡片(导入 / 导出 /
+   备份);路径用 `field.Input` 手输绝对路径,写库/写盘前自动备份;页头有刷新。
+6. **设置页**:`mcpFiles` / `skillRoots` / `searchRoots` / 「超时与深度」各一张卡片
+   (路径列表可加/删,数值用 `field.InputNumber`,含 `gatewayPort`);`保存配置` / `放弃修改` 放在页头,
+   草稿与生效配置不同时显示 `未保存` 标签,`放弃修改` 只在有改动时启用,
+   保存(写 config 后 Toast 成功)后立即重扫;改端口会重建网关。
+7. **配置组页**:列表(名称 / 成员数 / 工具数 / `/mcp/{id}` / 运行状态)+ 详情(端点 URL、SSE 与
+   Streamable HTTP 标签、成员连接状态、`启动/停止端点`、导出 mcp.json);页头「新建组」弹层
+   (组 id、名称、成员勾选),创建即启动。
+8. **添加 MCP**:MCP 页头「添加 MCP」表单(id / 传输 / 命令 / 参数 / URL / env;env 值只写盘、
+   列表与结果只显示键名),保存到自建库或 mcp.json(二次确认 + 写前备份),可选「保存后探测一次」。
+9. **状态条**:扫描到的 MCP/SKILL 数、库条目数、配置组数与运行端点数、最近一次操作耗时、
+   进行中的操作、最近错误(红字截断)。
+10. 所有失败走 `feedback.Toast`(同一错误只弹一次),不许静默失败。
 
 **交互硬要求**:调用 MCP 工具前必须有确认弹窗(会有真实副作用);探测/调用期间
 按钮进入禁用态;UI 不允许因 MCP 探测失败而崩溃(探测在 goroutine 里,结果回主循环)。
@@ -217,12 +248,18 @@ black-bear.exe -data <dir> ... # 覆盖数据目录
    (Initialize+ListTools+CallTool 各一例)。
 3. `bin\black-bear.exe mcp` 通过 mcp-go 客户端(或单测 `NewInProcessClient`)能 Initialize 并列出
    **11 个**工具,且每个工具都有非空 description 与 object 输入 schema。
-4. UI 冒烟:双击启动不崩、四个页面可切换、无数据时显示 Empty、状态条有统计(截图或逐条自述)。
-5. 负向标准:
-   - 不在 `black_bear` 和 `<data>` 之外写任何文件;
+4. UI 冒烟:双击启动不崩、五个页面可切换、无数据时显示 Empty、状态条有统计(截图或逐条自述)。
+5. 配置组网关:两套传输都能握手(Streamable HTTP 与 SSE 各一例),工具名为 `<成员>__<工具>`,
+   调用能转发到成员,成员缺失时端点仍运行且状态带失败原因。
+6. 添加 MCP:表单校验(id/命令/URL)挡住非法输入;写 mcp.json 前二次确认且先备份;
+   写库/写盘后刷新列表。
+7. 负向标准:
+   - 不在 `black_bear` 与 `<data>` 之外**隐式**写文件;只允许对用户显式指定的 mcp.json / 导出路径写入(写前备份),其余路径一概不碰;
    - 不修改 `adago_design` / `browser_use` / `computer_use` / `mem_go` / 根 `AGENTS.md` / 根 `README.md`
      (**如需在根 README 与 AGENTS 的仓库地图里加一行,先回报,由需求方决定**);
    - 不引入第 2 节之外的第三方依赖;
    - 不提交 `bin/`、`*.exe`、`*.db`、日志、`.bak-*`、临时文件。
-6. 文档:模块 `README.md`(用法/子命令/数据目录/文件格式/工具表)、`.agents/skills/black-bear/SKILL.md`
+8. 文档:模块 `README.md`(用法/子命令/数据目录/文件格式/工具表)、`.agents/skills/black-bear/SKILL.md`
    (YAML frontmatter + 操作规范 + 工具速查 + 安全约束),工具数变化时同步更新。
+
+

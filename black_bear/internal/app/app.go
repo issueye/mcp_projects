@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"blackbear/internal/config"
+	"blackbear/internal/gateway"
 	"blackbear/internal/mcp"
 	"blackbear/internal/model"
 	"blackbear/internal/probe"
@@ -34,6 +35,7 @@ const (
 	pageMCP      = "mcp"
 	pageSkill    = "skill"
 	pageLibrary  = "library"
+	pageGroups   = "groups"
 	pageSettings = "settings"
 )
 
@@ -66,6 +68,7 @@ type App struct {
 	selectedMCP string
 	selectedSk  string
 	query       string
+	skillFilter int // 0 全部 / 1 仅有 issue;SKILL 页的筛选段选控件
 	navWidth    float32
 	navExpanded bool
 	detailWidth float32
@@ -114,12 +117,43 @@ type App struct {
 	libBackups    []store.Backup
 	libSkills     []model.Skill
 
+	// 配置组
+	groups     []model.Group
+	groupSel   string
+	gw         *gateway.Manager
+	gwStatus   []gateway.Status
+	exportPath string
+
+	// 配置组新建弹层
+	groupOpen       bool
+	groupID         string
+	groupName       string
+	groupMembers    []string
+	groupCandidates []model.MCPServer
+	groupFormErr    string
+
+	// 添加 MCP 表单
+	addOpen      bool
+	addID        string
+	addTransIdx  int
+	addCommand   string
+	addArgs      string
+	addURL       string
+	addEnv       string
+	addEnabled   bool
+	addProbe     bool
+	addSaveToMCP bool
+	addTarget    string
+	addFormErr   string
+	addConfirm   bool
+
 	// 设置页:编辑中的配置副本;数值用 float64 直接绑 field.InputNumber。
 	draft      config.Config
 	draftReady bool
 	draftProbe float64
 	draftCall  float64
 	draftDepth float64
+	draftPort  float64
 
 	win *mygo.Window
 }
@@ -144,9 +178,27 @@ func New(deps mcp.Deps) *App {
 	a.cfg.Normalize()
 	a.servers = append([]model.MCPServer(nil), deps.Scanned...)
 	a.skills = append([]model.Skill(nil), deps.Skills...)
+	a.mergeLibrary()
+	if deps.Store != nil {
+		a.groups, _ = deps.Store.ListGroups()
+		if len(a.groups) > 0 {
+			a.groupSel = a.groups[0].ID
+		}
+	}
+	a.addEnabled = true
+	a.exportPath = filepath.Join(a.dataDir, "group-export.mcp.json")
+	a.gatewayPort()
 	a.pickDefaults()
 	a.refreshLibrary()
 	return a
+}
+
+// gatewayPort 把配置里的网关端口落到 App（缺省 8790）。
+func (a *App) gatewayPort() {
+	a.draftPort = float64(a.cfg.GatewayPort)
+	if a.draftPort <= 0 {
+		a.draftPort = float64(config.DefaultGatewayPort)
+	}
 }
 
 // pickDefaults 让首屏就有一个选中项,避免详情区一上来就是空状态。
@@ -171,11 +223,68 @@ func (a *App) Run() error {
 			MinHeight:       600,
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  40,
-			BackgroundColor: "light-dark(#F8F8F8, #000000)",
+			BackgroundColor: "light-dark(#FAFAFA, #000000)",
 			Content:         ui.View(a.view),
 		})
+		a.startGateway()
 	})
 	return mygo.App.Run()
+}
+
+// startGateway 在 GUI 进程内启动配置组网关（127.0.0.1:{gatewayPort}）。
+// 端口被占用时只记一条错误，管理台照常可用。
+func (a *App) startGateway() {
+	if a.deps.Store == nil {
+		return
+	}
+	a.gw = gateway.New(a.cfg.GatewayPort, a.resolveMember)
+	a.gw.SetTimeouts(
+		time.Duration(a.cfg.ProbeTimeoutSec)*time.Second,
+		time.Duration(a.cfg.CallTimeoutSec)*time.Second,
+	)
+	go func() {
+		err := a.gw.Start()
+		mygo.RunOnMain(func() {
+			if err != nil {
+				a.lastErr = err.Error()
+				a.invalidate()
+				return
+			}
+			a.syncGroups()
+		})
+	}()
+}
+
+// resolveMember 把组成员 id 解析成库里的 MCP 配置（网关只认库）。
+func (a *App) resolveMember(id string) (model.MCPServer, bool) {
+	if a.deps.Store == nil {
+		return model.MCPServer{}, false
+	}
+	servers, err := a.deps.Store.ListMCPServers("")
+	if err != nil {
+		return model.MCPServer{}, false
+	}
+	for _, s := range servers {
+		if strings.EqualFold(s.ID, id) {
+			return s, true
+		}
+	}
+	return model.MCPServer{}, false
+}
+
+// syncGroups 在后台按最新组列表收敛端点，回主循环落状态。
+func (a *App) syncGroups() {
+	if a.gw == nil {
+		return
+	}
+	groups := append([]model.Group(nil), a.groups...)
+	go func() {
+		st := a.gw.Apply(groups)
+		mygo.RunOnMain(func() {
+			a.gwStatus = st
+			a.invalidate()
+		})
+	}()
 }
 
 // reload 重新扫一遍配置里的 mcpFiles 与 skillRoots,替换首屏快照。
@@ -197,9 +306,10 @@ func (a *App) reload() {
 			} else {
 				a.servers = servers
 				a.skills = skills
+				a.mergeLibrary()
 				// 选中项可能已不存在,重挑一次。
-				a.selectedMCP = keepOrPick(a.selectedMCP, mcpIDs(servers))
-				a.selectedSk = keepOrPick(a.selectedSk, skillIDs(skills))
+				a.selectedMCP = keepOrPick(a.selectedMCP, mcpIDs(a.servers))
+				a.selectedSk = keepOrPick(a.selectedSk, skillIDs(a.skills))
 				a.pickDefaults()
 			}
 			a.invalidate()
@@ -260,20 +370,49 @@ func (a *App) filterMCP() []model.MCPServer {
 	return out
 }
 
-// filterSkills 按关键词过滤 SKILL(匹配 id / name / description)。
+// filterSkills 按关键词过滤 SKILL(匹配 id / name / description),并叠加页面的
+// "仅有 issue" 筛选。两个筛选都生效时结果取交集。
 func (a *App) filterSkills() []model.Skill {
 	q := strings.ToLower(strings.TrimSpace(a.query))
-	if q == "" {
-		return a.skills
-	}
 	out := make([]model.Skill, 0, len(a.skills))
 	for _, s := range a.skills {
-		hay := strings.ToLower(s.ID + " " + s.Name + " " + s.Description)
-		if strings.Contains(hay, q) {
-			out = append(out, s)
+		if a.skillFilter == 1 {
+			if errs, warns := issueCount(s.Issues); errs == 0 && warns == 0 {
+				continue
+			}
 		}
+		if q != "" {
+			hay := strings.ToLower(s.ID + " " + s.Name + " " + s.Description)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, s)
 	}
 	return out
+}
+
+// pageHasDetail 报告某页是否使用右侧详情面板。库/设置页没有"选中项"可看,
+// 留一块 420 宽的空白只会浪费空间,所以这两页直接铺满主区。
+func pageHasDetail(page string) bool {
+	return page == pageMCP || page == pageSkill || page == pageGroups
+}
+
+// pageHasSelection 报告当前页是否有可展示的选中项。扫描不到任何条目时,
+// 详情面板整块收起,让空状态占满整页。
+func (a *App) pageHasSelection() bool {
+	switch a.activePage {
+	case pageMCP:
+		_, ok := a.findMCP(a.selectedMCP)
+		return ok
+	case pageSkill:
+		_, ok := a.findSkill(a.selectedSk)
+		return ok
+	case pageGroups:
+		_, ok := a.findGroup(a.groupSel)
+		return ok
+	}
+	return false
 }
 
 // findMCP / findSkill 按 id 取当前快照里的条目。
@@ -599,6 +738,10 @@ func (a *App) afterImport(kind, path string, res store.ImportResult, err error) 
 		return
 	}
 	a.refreshLibrary()
+	a.mergeLibrary()
+	a.selectedMCP = keepOrPick(a.selectedMCP, mcpIDs(a.servers))
+	a.selectedSk = keepOrPick(a.selectedSk, skillIDs(a.skills))
+	a.pickDefaults()
 	msg := fmt.Sprintf("已导入 %s %s:新增 %d,更新 %d", kind, path, res.Added, res.Updated)
 	if len(res.Issues) > 0 {
 		msg += fmt.Sprintf(",附带 %d 条 issue", len(res.Issues))
@@ -704,6 +847,7 @@ func (a *App) ensureDraft() {
 	a.draftProbe = float64(a.cfg.ProbeTimeoutSec)
 	a.draftCall = float64(a.cfg.CallTimeoutSec)
 	a.draftDepth = float64(a.cfg.MaxScanDepth)
+	a.draftPort = float64(a.cfg.GatewayPort)
 	a.draftReady = true
 }
 
@@ -721,9 +865,11 @@ func cloneConfig(c config.Config) config.Config {
 
 // saveSettings 把编辑副本写回 config.json 并按新配置刷新数据。
 func (a *App) saveSettings() {
+	oldPort := a.cfg.GatewayPort
 	a.draft.ProbeTimeoutSec = int(math.Round(a.draftProbe))
 	a.draft.CallTimeoutSec = int(math.Round(a.draftCall))
 	a.draft.MaxScanDepth = int(math.Round(a.draftDepth))
+	a.draft.GatewayPort = int(math.Round(a.draftPort))
 	a.draft.Normalize()
 
 	if err := config.Save(a.dataDir, a.draft); err != nil {
@@ -733,5 +879,26 @@ func (a *App) saveSettings() {
 	a.cfg = cloneConfig(a.draft)
 	a.cfg.Normalize()
 	a.succeed("配置已保存到 " + config.Path(a.dataDir))
+	if a.cfg.GatewayPort != oldPort {
+		a.restartGateway()
+	}
 	a.reload()
+}
+
+// restartGateway 在端口变更后重建网关（旧端口先停，新端口再起）。
+func (a *App) restartGateway() {
+	old := a.gw
+	if old == nil {
+		a.startGateway()
+		return
+	}
+	a.gw = nil
+	go func() {
+		_ = old.Stop()
+		mygo.RunOnMain(func() {
+			a.gwStatus = nil
+			a.startGateway()
+			a.invalidate()
+		})
+	}()
 }

@@ -69,6 +69,21 @@ func newTestApp(t *testing.T) *App {
 	return New(deps)
 }
 
+// newEmptyApp 组装一个"什么都没扫到"的管理台:库是空的,配置里也没有扫描路径。
+func newEmptyApp(t *testing.T) *App {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(dir)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	cfg := config.Defaults()
+	cfg.MCPFiles = nil
+	cfg.SkillRoots = nil
+	cfg.SearchRoots = nil
+	return New(mcp.Deps{Cfg: &cfg, DataDir: dir, Store: st})
+}
+
 func TestHelpers(t *testing.T) {
 	a := newTestApp(t)
 
@@ -93,6 +108,17 @@ func TestHelpers(t *testing.T) {
 	}
 	if got := clip("中文测试", 2); got != "中…" {
 		t.Errorf("clip 中文 = %q", got)
+	}
+	if got := clipPath(`C:\Users\you\AppData\Local\Temp\x`, 20); !strings.Contains(got, "…") ||
+		!strings.HasSuffix(got, `\x`) {
+		t.Errorf("clipPath 应保留尾部 = %q", got)
+	}
+
+	if label, danger := issueSummary([]model.Issue{{Level: model.LevelError}}); label != "1 error" || !danger {
+		t.Errorf("issueSummary(error) = %q/%v", label, danger)
+	}
+	if label, danger := issueSummary(nil); label != "无 issue" || danger {
+		t.Errorf("issueSummary(空) = %q/%v", label, danger)
 	}
 
 	errs, warns := issueCount([]model.Issue{
@@ -282,25 +308,19 @@ func TestSettingsDraftDoesNotAliasConfig(t *testing.T) {
 // TestEmptyStates 验收 8.4 的"无数据时显示 Empty,不许白屏":
 // 没有任何 MCP/SKILL 时,MCP 页与 SKILL 页都要给出空状态与下一步提示。
 func TestEmptyStates(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.Open(dir)
-	if err != nil {
-		t.Fatalf("store.Open: %v", err)
-	}
-	cfg := config.Defaults()
-	cfg.MCPFiles = nil
-	cfg.SkillRoots = nil
-	cfg.SearchRoots = nil
-
-	a := New(mcp.Deps{Cfg: &cfg, DataDir: dir, Store: st})
+	a := newEmptyApp(t)
 	tt := ui.NewTester(a.view, 1280, 800)
 	tt.Frame()
 
 	if !tt.HasText("还没有扫描到 MCP") {
 		t.Fatalf("MCP 页应给空状态;实际:%v", tt.Texts())
 	}
-	if !tt.HasText("库 0/0") {
+	if !tt.HasText("库 0 项") {
 		t.Fatalf("状态条应有库统计;实际:%v", tt.Texts())
+	}
+	// 没有选中项时不显示详情面板的空状态,整页让给空列表。
+	if tt.HasText("从左侧选一项查看详情") {
+		t.Fatalf("空库不该占着详情面板;实际:%v", tt.Texts())
 	}
 
 	if err := tt.Click("SKILL"); err != nil {
@@ -309,5 +329,91 @@ func TestEmptyStates(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("还没有扫描到 SKILL") {
 		t.Fatalf("SKILL 页应给空状态;实际:%v", tt.Texts())
+	}
+}
+
+// TestEmptyStateActionNavigates 覆盖空状态里的下一步按钮:从 MCP 空状态能直接去设置页。
+func TestEmptyStateActionNavigates(t *testing.T) {
+	a := newEmptyApp(t)
+	tt := ui.NewTester(a.view, 1280, 800)
+	tt.Frame()
+
+	if err := tt.Click("去设置页"); err != nil {
+		t.Fatalf("点「去设置页」: %v", err)
+	}
+	tt.Frame()
+	if a.activePage != pageSettings {
+		t.Fatalf("应切到设置页,实际 %q", a.activePage)
+	}
+	if !tt.HasText("保存配置") || !tt.HasText("扫描深度") {
+		t.Fatalf("设置页内容缺失;实际:%v", tt.Texts())
+	}
+}
+
+// TestDetailPanelOnlyOnListPages 守住"库/设置页不占详情面板"的布局改动。
+func TestDetailPanelOnlyOnListPages(t *testing.T) {
+	a := newTestApp(t)
+	tt := ui.NewTester(a.view, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("连接并列出工具") {
+		t.Fatalf("MCP 页应显示详情;实际:%v", tt.Texts())
+	}
+
+	if err := tt.Click("库"); err != nil {
+		t.Fatalf("点导航「库」: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("从左侧选一项查看详情") || tt.HasText("连接并列出工具") {
+		t.Fatalf("库页不该画详情面板;实际:%v", tt.Texts())
+	}
+
+	if err := tt.Click("MCP 服务"); err != nil {
+		t.Fatalf("点导航「MCP 服务」: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("TOKEN=***") {
+		t.Fatalf("回到 MCP 页应恢复详情;实际:%v", tt.Texts())
+	}
+}
+
+// TestSkillIssueFilter 覆盖 SKILL 页的"仅有 issue"筛选与清除条件。
+func TestSkillIssueFilter(t *testing.T) {
+	a := newTestApp(t)
+	a.activePage = pageSkill
+	a.skills[0].Issues = nil // 这条 SKILL 没有问题
+	a.skillFilter = 1
+	tt := ui.NewTester(a.view, 1280, 800)
+	tt.Frame()
+	if !tt.HasText("没有符合条件的 SKILL") {
+		t.Fatalf("筛选后应给空状态;实际:%v", tt.Texts())
+	}
+
+	if err := tt.Click("清除筛选"); err != nil {
+		t.Fatalf("点「清除筛选」: %v", err)
+	}
+	tt.Frame()
+	if a.skillFilter != 0 || !tt.HasText("pdf-tools") {
+		t.Fatalf("清除筛选后应恢复列表,filter=%d 文本=%v", a.skillFilter, tt.Texts())
+	}
+}
+
+// TestDraftDirtyTracksEdits 守住设置页的"未保存"判定:数字与路径都要参与比较。
+func TestDraftDirtyTracksEdits(t *testing.T) {
+	a := newTestApp(t)
+	a.ensureDraft()
+	if a.draftDirty() {
+		t.Fatal("刚进入设置页时草稿应与生效配置一致")
+	}
+	a.draftProbe = float64(a.cfg.ProbeTimeoutSec) + 1
+	if !a.draftDirty() {
+		t.Fatal("改动探测超时后应判定为脏")
+	}
+	a.draftProbe = float64(a.cfg.ProbeTimeoutSec)
+	if a.draftDirty() {
+		t.Fatal("改回原值后不该判定为脏")
+	}
+	a.draft.MCPFiles = append(a.draft.MCPFiles, filepath.Join(a.dataDir, "extra.json"))
+	if !a.draftDirty() {
+		t.Fatal("新增 mcpFiles 后应判定为脏")
 	}
 }

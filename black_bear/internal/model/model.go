@@ -59,6 +59,36 @@ type Skill struct {
 	ModifiedUnix int64   `json:"modifiedUnix"`
 	Body         string  `json:"-"`
 	Issues       []Issue `json:"issues,omitempty"`
+	// 运行时字段:来源类型("file" | "library")。库条目在详情里不能"再导入"。
+	SourceKind string `json:"-"`
+}
+
+// Group 是一组具名的 MCP 集合：库里的引用键是成员 id，网关按 ID 暴露成 /mcp/{ID}。
+// Members 的顺序即详情列表顺序，不做重排。
+type Group struct {
+	ID      string   `json:"id"`
+	Name    string   `json:"name"`
+	Members []string `json:"members"`
+	Enabled bool     `json:"enabled,omitempty"`
+	Note    string   `json:"note,omitempty"`
+}
+
+// ValidGroupID 报告 id 是否能直接作为 URL 路径段：1..32 个字符，
+// 只用小写字母、数字、连字符与下划线。
+func ValidGroupID(id string) bool {
+	if id == "" || len(id) > 32 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z':
+		case r >= '0' && r <= '9':
+		case r == '-' || r == '_':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // IsErrorLevel 判断一组 issue 里是否存在 error 级问题(列表排序/筛选用)。

@@ -35,6 +35,7 @@ type Library struct {
 	Version    int               `json:"version"`
 	MCPServers []model.MCPServer `json:"mcpServers"`
 	Skills     []LibrarySkill    `json:"skills"`
+	Groups     []model.Group     `json:"groups,omitempty"`
 	// 下面两个字段不入库,记录最近一次操作的元信息供 UI 显示。
 	UpdatedUnix int64 `json:"updatedUnix,omitempty"`
 }
@@ -132,6 +133,18 @@ func (s *Store) normalize(lib *Library) {
 	sort.SliceStable(lib.Skills, func(i, j int) bool {
 		return strings.ToLower(lib.Skills[i].ID) < strings.ToLower(lib.Skills[j].ID)
 	})
+
+	sort.SliceStable(lib.Groups, func(i, j int) bool {
+		return strings.ToLower(lib.Groups[i].ID) < strings.ToLower(lib.Groups[j].ID)
+	})
+	for i := range lib.Groups {
+		if lib.Groups[i].Name == "" {
+			lib.Groups[i].Name = lib.Groups[i].ID
+		}
+		if lib.Groups[i].Members == nil {
+			lib.Groups[i].Members = []string{}
+		}
+	}
 }
 
 // backupExisting 把已存在的 path 复制成 path+"bak-<timestamp>"。

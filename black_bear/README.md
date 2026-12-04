@@ -50,9 +50,12 @@ stdio MCP server，两处共用同一套数据目录、同一个自建库、同�
   "searchRoots": ["D:\\projects"],
   "probeTimeoutSec": 20,
   "callTimeoutSec": 60,
-  "maxScanDepth": 6
+  "maxScanDepth": 6,
+  "gatewayPort": 8790
 }
 ```
+
+- `gatewayPort` 是配置组网关的监听端口（只绑 `127.0.0.1`，缺省 8790）；改端口后网关会重建。
 
 - `mcpFiles` 为空时用缺省候选：`<home>/.adago/mcp.json`、`<home>/.adago/.adago/mcp.json`，
   以及从当前工作目录向上最多 5 层找到的 `.adago/mcp.json`（不存在也会保留，标为"未找到"）。
@@ -112,24 +115,68 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
 
 ## 桌面管理台
 
-窗口 1280×800，左侧导航四项，右侧详情可拖宽；每帧先 `theme.Apply(c)`，控件与颜色一律取自
-Lobe 主题。
+窗口 1280×800：标题栏（品牌 + 名称 + 搜索 + 刷新）、左侧可折叠导航、中间列表、右侧详情。
+视觉是「墨 · 纸」黑白主题：每帧先 `appTheme.Apply(c)`（`internal/app/theme.go` 把 Lobe Token
+整体灰度化，再用墨/纸数值覆盖主色、文本、描边），底部状态条是唯一一块反白的墨条；
+控件与颜色仍只从 `theme.TokensOf(c)` 与 lobe-mygo 组件取，不自绘色板（深色模式同样只有灰阶）。
 
-- **MCP 服务**：文件来源 + 库来源合并去重（文件优先）。详情显示 transport / command / args /
-  URL / 来源 / 启用状态；`env` 只显示键名，值一律 `***`。
-  - **连接并列出工具**：真连（stdio 起子进程、http 建连接），列出工具与 inputSchema
-    （可展开），超时即杀子进程；
-  - **调用工具**：Modal 选工具 + 填 JSON 参数 → **二次确认** → 结果展示在详情底部；
+| 用途 | 浅色（纸） | 深色（墨） |
+|---|---|---|
+| 页面底 `BgLayout` | `#FAFAFA` | `#000000` |
+| 标题栏 / 侧栏 / 面板 / 页头 | `#FFFFFF` | `#0D0D0D` |
+| 正文与描边 | `#111111` / `#E2E2E2` | `#EDEDED` / `#282828` |
+| 主色（按钮、品牌块） | 墨底 `#111111` + 纸字 `#FFFFFF` | 纸底 `#F2F2F2` + 墨字 `#0A0A0A` |
+| 状态条 | `#111111` 底 + 纸色字 | `#EDEDED` 底 + 墨色字 |
+| 状态色（error/warn/success/info） | 只剩明度：`#1A1A1A` / `#6B6B6B` / `#3D3D3D` / `#7A7A7A` | 反相灰阶 |
+
+这套主题只换 Token、不换控件写法，SPEC 第 6 节「不许自绘色板」仍然成立。
+
+- **MCP 服务**：文件来源 + 库来源合并去重（文件优先）。列表行显示 transport / endpoint /
+  启用状态；详情头部可复制 id 并收起面板，字段（命令、参数、URL、来源路径）都带复制按钮，
+  `env` 只显示键名，值一律 `***`。
+  - **连接并列出工具**：真连（stdio 起子进程、http 建连接），工具按块列出，inputSchema
+    可展开，超时即杀子进程；
+  - **调用工具**：Modal 选工具 + 看工具说明/schema + 填 JSON 参数 → **二次确认** →
+    结果显示在详情底部；
   - **导入到库**：把该条目的来源文件按 id 合并进库。
-- **SKILL**：列表带 issue 计数；详情显示 name / description / 路径 / 大小 / 修改时间 /
-  issue 列表，可**重新校验**、**导入到库**。
-- **库**：库统计（MCP / SKILL / 备份数）、导入 mcp.json、导入 skill 目录、导出整库为
-  mcp.json、导出单个 SKILL、备份清单（最新 12 条）。
-- **设置**：`config.json` 的路径列表（可增删）、三个超时/深度数值、保存（写盘后立即重扫）。
+- **SKILL**：列表带 issue 计数，页头有「全部 / 仅有 issue」筛选；详情显示 name / description /
+  路径 / 大小 / 修改时间 / 根目录 / issue 列表，可**重新校验**、**导入到库**。
+- **库**：三块统计卡（MCP / SKILL / 备份），「导入」「导出」「备份」各是一张卡片；
+  导入 mcp.json、导入 skill 目录、导出整库为 mcp.json、导出单个 SKILL，备份清单显示最新 12 条。
+- **配置组**：把库里的 MCP 编成具名集合（groups 存在 `library.json`），每个组以
+  `/mcp/{组名}` 暴露成一个可直连的 MCP 端点；详情显示端点 URL、SSE / Streamable HTTP
+  标签、成员连接状态，可启动/停止端点、导出该组为 mcp.json。
+- **添加 MCP**：MCP 页头「添加 MCP」打开表单：id / 传输 / 命令 / 参数 / URL / env（值只写盘、
+  列表与结果只显示键名）；可选「保存到自建库」或「写入 mcp.json（先备份、二次确认）」，
+  并可勾选保存后探测一次。
+- **设置**：`mcpFiles` / `skillRoots` / `searchRoots` / 「超时与深度」分组卡片；保存与放弃在页头，
+  草稿有改动时显示「未保存」标签，「放弃修改」随之启用；保存后立即按新配置重扫。
+- **空状态**：没有数据或没有匹配项时给 `display.Empty` + 下一步按钮（重新扫描 / 去设置页 /
+  去库页导入 / 清除筛选），不白屏。
+- **详情面板只在 MCP / SKILL 页出现**：库与设置页没有选中项，直接铺满主区，不占空白栏。
 - **状态条**：扫描到的 MCP/SKILL 数、库条目数、最近一次操作耗时、进行中的操作、最近错误。
 
 交互约束：探测/调用/导入/导出期间按钮禁用；调用前必须二次确认；所有失败走 Toast
 （同一错误只弹一次）；探测在 goroutine 里跑，结果回主循环，绝不让窗口卡死或崩溃。
+
+## 配置组网关（`/mcp/{组名}`）
+
+管理台启动时同时起一个只绑 `127.0.0.1:8790`（可配 `gatewayPort`）的 HTTP 网关，
+每个启用中的配置组占一个路径：
+
+| 传输 | 请求 |
+|---|---|
+| Streamable HTTP | `POST /mcp/{组名}`；带 `Mcp-Session-Id` 的 `GET` 用于服务端通知 |
+| SSE（legacy） | `GET /mcp/{组名}` 建事件流；上行 `POST /mcp/{组名}/message` |
+| SSE 兼容别名 | `GET /mcp/{组名}/sse`（给按 `baseURL + /sse` 拼路径的客户端） |
+
+- 启动时逐个连接成员（stdio 起子进程、http 建连接），聚合 `tools/list`；公开工具名固定为
+  `<成员 id>__<工具名>`（如 `mem-go__search`），跨成员同名不会静默覆盖 —— 冲突成员整体拒绝。
+- 成员连不上只让该成员失败：端点照常服务其余成员，状态显示工具数与失败原因；重启端点即可重试。
+- 工具调用直接转发到成员（副作用由成员承担）；失败以 `isError` 文本返回，错误码
+  `gateway.member_unreachable` / `gateway.call_failed` 等，端点本身不崩。
+- 组未运行 / 不存在时返回 404 + JSON-RPC error（`gateway.group_not_running`）。
+- 成员必须是**自建库**里的 id；组存在 `library.json` 的 `groups` 字段，向后兼容（老库没有该字段也能读）。
 
 ## MCP 工具（11 个）
 
@@ -183,6 +230,9 @@ go test -short ./...       # 快速回归(跳过端到端)
 - 同目录下多个 `*.skill.md` 共享父目录名作 id，会互相覆盖（一个目录放一个 skill）。
 - 库文件并发写是 last-writer-wins（GUI 与 stdio server 同时写会丢更新）。
 - 备份文件名精确到秒，同一秒内两次写会互相覆盖。
+- 配置组网关随管理台进程启动：关掉窗口端点就消失；端口被占用时只报一条错误，管理台仍可用。
+- 网关 V1 只绑 `127.0.0.1`、不带鉴权；给外网/容器用之前先加 Bearer。
+- 组端点的成员连接在启动时建立，成员进程崩溃后不会自动重连，需要「重启端点」。
 
 ## 与 `mcp_projects` 其它模块的差异
 
@@ -209,7 +259,9 @@ black_bear/
 │   ├── scan/                # mcp.json 解析 + skill 目录递归
 │   ├── store/               # library.json、导入导出、备份
 │   ├── probe/               # MCP 连接探测与工具调用
+│   ├── gateway/             # 配置组网关:聚合成员工具 + /mcp/{组名} 双传输端点
 │   ├── mcp/                 # 自身 MCP server(server.go / toolset.go / run.go)
 │   └── app/                 # mygo + lobe-mygo 管理台
 └── .agents/skills/black-bear/SKILL.md
 ```
+

@@ -30,6 +30,8 @@ const (
 	DefaultProbeTimeoutSec = 20
 	DefaultCallTimeoutSec  = 60
 	DefaultMaxScanDepth    = 6
+	// DefaultGatewayPort 是配置组网关的缺省端口（只监听 127.0.0.1）。
+	DefaultGatewayPort = 8790
 )
 
 // Config 是 config.json 的内存形态。字段顺序与 json tag 以 SPEC 5.1 为准。
@@ -46,6 +48,8 @@ type Config struct {
 	CallTimeoutSec int `json:"callTimeoutSec"`
 	// MaxScanDepth 是 skill 目录递归扫描的深度上限。
 	MaxScanDepth int `json:"maxScanDepth"`
+	// GatewayPort 是配置组网关的监听端口（127.0.0.1，默认 8790）。
+	GatewayPort int `json:"gatewayPort"`
 }
 
 // Path 返回某个数据目录下 config.json 的绝对路径。
@@ -85,6 +89,7 @@ func Defaults() Config {
 		ProbeTimeoutSec: DefaultProbeTimeoutSec,
 		CallTimeoutSec:  DefaultCallTimeoutSec,
 		MaxScanDepth:    DefaultMaxScanDepth,
+		GatewayPort:     DefaultGatewayPort,
 	}
 	return cfg
 }
@@ -190,6 +195,9 @@ func (c *Config) Normalize() {
 	}
 	if c.MaxScanDepth <= 0 {
 		c.MaxScanDepth = DefaultMaxScanDepth
+	}
+	if c.GatewayPort <= 0 || c.GatewayPort > 65535 {
+		c.GatewayPort = DefaultGatewayPort
 	}
 	if len(c.MCPFiles) == 0 {
 		c.MCPFiles = DefaultMCPFiles()
