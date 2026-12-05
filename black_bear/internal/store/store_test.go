@@ -348,14 +348,14 @@ func TestRoundTripConsistency(t *testing.T) {
 	}
 
 	// 比对 id 集合。
-	if !sameSet(IDSet(baseServers), IDSet(gotServers)) {
-		t.Fatalf("往返后 MCP id 集合不一致:\n  基准: %v\n  往返: %v", keys(IDSet(baseServers)), keys(IDSet(gotServers)))
+	if !sameSet(idSet(baseServers), idSet(gotServers)) {
+		t.Fatalf("往返后 MCP id 集合不一致:\n  基准: %v\n  往返: %v", keys(idSet(baseServers)), keys(idSet(gotServers)))
 	}
 
 	// 比对 skill 的 id/name/description 三元组集合。
-	if !sameSet(SkillMetaSet(baseSkills), SkillMetaSet(gotSkills)) {
+	if !sameSet(skillMetaSet(baseSkills), skillMetaSet(gotSkills)) {
 		t.Fatalf("往返后 skill 元信息集合不一致:\n  基准: %v\n  往返: %v",
-			keys(SkillMetaSet(baseSkills)), keys(SkillMetaSet(gotSkills)))
+			keys(skillMetaSet(baseSkills)), keys(skillMetaSet(gotSkills)))
 	}
 
 	// 正文也必须一致(导出复制的是全文)。
@@ -517,4 +517,23 @@ func TestBackupsIncludesSkillCopies(t *testing.T) {
 	if st.Backups != 2 {
 		t.Fatalf("Stats.Backups 应与 Backups() 一致 = 2,实际 %d", st.Backups)
 	}
+}
+
+// idSet 把 MCP 列表压成 id 集合(小写),供往返一致性断言用。
+// 只有断言用得上,所以留在测试文件里,不占生产代码的导出面。
+func idSet(servers []model.MCPServer) map[string]struct{} {
+	out := make(map[string]struct{}, len(servers))
+	for _, m := range servers {
+		out[strings.ToLower(m.ID)] = struct{}{}
+	}
+	return out
+}
+
+// skillMetaSet 把 skill 压成 "id|name|description" 集合,供往返一致性断言用。
+func skillMetaSet(skills []model.Skill) map[string]struct{} {
+	out := make(map[string]struct{}, len(skills))
+	for _, sk := range skills {
+		out[strings.ToLower(sk.ID)+"|"+sk.Name+"|"+sk.Description] = struct{}{}
+	}
+	return out
 }

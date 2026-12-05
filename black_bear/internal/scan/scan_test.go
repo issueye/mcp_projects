@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"blackbear/internal/config"
 	"blackbear/internal/model"
 )
 
@@ -390,4 +391,79 @@ func pathsOf(skills []model.Skill) []string {
 		out = append(out, filepath.ToSlash(s.Path))
 	}
 	return out
+}
+
+// TestRunCollectsProblems 覆盖全量扫描的"不许静默失败"：好的路径照常产出，
+// 坏的、缺的、有条目被跳过的路径都要带着原因进 Problems，且顺序跟随配置。
+func TestRunCollectsProblems(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "good.json")
+	writeFile(t, good, `{"version":1,"servers":[{"id":"ok","transport":"stdio","command":"c"}]}`)
+	broken := filepath.Join(dir, "broken.json")
+	writeFile(t, broken, `{"servers": [ {"id":`)
+	dropped := filepath.Join(dir, "dropped.json")
+	writeFile(t, dropped, `{"servers":[{"id":"fine","transport":"stdio","command":"c"},{"id":"bad","transport":"carrier-pigeon"}]}`)
+	missing := filepath.Join(dir, "missing.json")
+	skillRoot := filepath.Join(dir, "skills")
+	makeSkill(t, filepath.Join(skillRoot, "pdf"), "pdf")
+	notDir := filepath.Join(dir, "not-a-dir")
+	writeFile(t, notDir, "x")
+
+	cfg := config.Config{
+		MCPFiles:     []string{good, broken, dropped, missing},
+		SkillRoots:   []string{skillRoot},
+		SearchRoots:  []string{filepath.Join(dir, "no-such-root"), notDir},
+		MaxScanDepth: 6,
+	}
+
+	res := Run(cfg)
+	if len(res.Servers) != 2 {
+		t.Fatalf("应扫出 2 个 server（ok / fine），实际 %d: %+v", len(res.Servers), res.Servers)
+	}
+	if len(res.Skills) != 1 || res.Skills[0].ID != "pdf" {
+		t.Fatalf("应扫到 1 个 SKILL，实际 %+v", res.Skills)
+	}
+
+	// MCPFiles: good(无问题) / broken(路径级) / dropped(条目级) / missing(不存在)
+	// 根目录: skillRoot(正常) / no-such-root(不存在) / not-a-dir(不是目录)
+	// Problem 带切片不能直接比较，先压成只含可比较字段的精简结构。
+	type brief struct {
+		path, kind string
+		missing    bool
+	}
+	briefOf := func(p Problem) brief {
+		return brief{path: filepath.Base(p.Path), kind: p.Kind, missing: p.Missing}
+	}
+	var got []brief
+	for _, p := range res.Problems {
+		got = append(got, briefOf(p))
+	}
+	want := []brief{
+		{path: "broken.json", kind: KindMCP},
+		{path: "dropped.json", kind: KindMCP},
+		{path: "missing.json", kind: KindMCP, missing: true},
+		{path: "no-such-root", kind: KindSkill, missing: true},
+		{path: "not-a-dir", kind: KindSkill},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("问题清单不对:\n got %+v\nwant %+v\n详情 %+v", got, want, res.Problems)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("第 %d 个问题不对: got %+v, want %+v", i+1, got[i], want[i])
+		}
+	}
+	if res.Problems[0].Message == "" || res.Problems[4].Message == "" {
+		t.Fatalf("坏 JSON 与非目录都该带原因: %+v", res.Problems)
+	}
+	if issues := res.Problems[1].Issues; len(issues) != 1 || issues[0].Code != CodeMCPBadTransport {
+		t.Fatalf("被跳过的条目应作为 issue 报出来，实际 %+v", issues)
+	}
+}
+
+// TestRunEmptyConfig 空配置扫出空结果，不产生任何问题。
+func TestRunEmptyConfig(t *testing.T) {
+	if res := Run(config.Config{}); len(res.Servers)+len(res.Skills)+len(res.Problems) != 0 {
+		t.Fatalf("空配置应得到空结果，实际 %+v", res)
+	}
 }

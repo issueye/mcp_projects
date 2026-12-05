@@ -35,8 +35,9 @@ type Library struct {
 	Version    int               `json:"version"`
 	MCPServers []model.MCPServer `json:"mcpServers"`
 	Skills     []LibrarySkill    `json:"skills"`
-	Groups     []model.Group     `json:"groups,omitempty"`
-	// 下面两个字段不入库,记录最近一次操作的元信息供 UI 显示。
+	// Groups 是配置组;老库没有这个字段,读出来就是空的。
+	Groups []model.Group `json:"groups,omitempty"`
+	// UpdatedUnix 是最近一次写库的时间(Unix 秒),随文件保存,供 UI 显示。
 	UpdatedUnix int64 `json:"updatedUnix,omitempty"`
 }
 
@@ -56,14 +57,25 @@ type Store struct {
 
 // Open 绑定数据目录,并确保 skills 子目录存在。不读文件内容(Load 才读)。
 func Open(dir string) (*Store, error) {
+	s, err := Attach(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(s.dir, SkillsDirName), 0o755); err != nil {
+		return nil, fmt.Errorf("store: 创建数据目录 %s 失败(检查权限): %w", s.dir, err)
+	}
+	return s, nil
+}
+
+// Attach 只绑定数据目录,不创建任何文件或目录,适合纯只读的场景
+// (version 子命令打印库统计,不该顺手把数据目录建出来)。
+// 之后的写操作仍会按需建目录(WriteFileAtomic 负责)。
+func Attach(dir string) (*Store, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, fmt.Errorf("store: 数据目录 %q 无法绝对化: %w", dir, err)
 	}
 	abs = filepath.Clean(abs)
-	if err := os.MkdirAll(filepath.Join(abs, SkillsDirName), 0o755); err != nil {
-		return nil, fmt.Errorf("store: 创建数据目录 %s 失败(检查权限): %w", abs, err)
-	}
 	return &Store{dir: abs, path: filepath.Join(abs, FileName)}, nil
 }
 
@@ -149,6 +161,9 @@ func (s *Store) normalize(lib *Library) {
 
 // backupExisting 把已存在的 path 复制成 path+"bak-<timestamp>"。
 // 文件不存在时静默跳过(首次写入无需备份)。
+//
+// 备份名精确到秒。同一秒内的第二次写会撞名,直接覆盖就丢了前一份备份
+// ("失败可回退"对第一次写就不成立了),所以撞上就往后追加序号。
 func (s *Store) backupExisting(path string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -158,9 +173,56 @@ func (s *Store) backupExisting(path string) error {
 		return fmt.Errorf("store: 备份前读取 %s 失败: %w", path, err)
 	}
 
-	backup := fmt.Sprintf("%s.bak-%s", path, time.Now().Format(BakStampLayout))
+	stamp := time.Now().Format(BakStampLayout)
+	backup := fmt.Sprintf("%s.bak-%s", path, stamp)
+	for i := 2; ; i++ {
+		if _, err := os.Stat(backup); os.IsNotExist(err) {
+			break
+		}
+		backup = fmt.Sprintf("%s.bak-%s-%d", path, stamp, i)
+	}
 	if err := config.WriteFileAtomic(backup, raw); err != nil {
 		return fmt.Errorf("store: 备份 %s → %s 失败: %w", path, backup, err)
+	}
+	return nil
+}
+
+// absPath 把用户给的路径绝对化并 Clean;失败时带上用途说明(what)。
+func absPath(p, what string) (string, error) {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", fmt.Errorf("store: %s %q 无法绝对化: %w", what, p, err)
+	}
+	return filepath.Clean(abs), nil
+}
+
+// mcpFile 是写盘用的规范形态:{"version":1,"servers":[...]}。
+type mcpFile struct {
+	Version int               `json:"version"`
+	Servers []model.MCPServer `json:"servers"`
+}
+
+// marshalMCPFile 把 servers 序列化成规范的 mcp.json 内容。
+// model.MCPServer 的运行时字段带 json:"-",不会混进去。
+func marshalMCPFile(servers []model.MCPServer) ([]byte, error) {
+	if servers == nil {
+		servers = []model.MCPServer{}
+	}
+	raw, err := json.MarshalIndent(mcpFile{Version: Version, Servers: servers}, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("store: 序列化 mcp.json 失败: %w", err)
+	}
+	return append(raw, '\n'), nil
+}
+
+// writeFileWithBackup 把 raw 写到 abs,目标已存在时先备份。
+// 导出整库、导出配置组、往 mcp.json 合并一条、导出单个 SKILL,走的都是这一条路。
+func (s *Store) writeFileWithBackup(abs string, raw []byte) error {
+	if err := s.backupExisting(abs); err != nil {
+		return err
+	}
+	if err := config.WriteFileAtomic(abs, raw); err != nil {
+		return fmt.Errorf("store: 写入 %s 失败: %w", abs, err)
 	}
 	return nil
 }
@@ -354,6 +416,9 @@ func (s *Store) ListSkills(idPrefix string) ([]model.Skill, error) {
 }
 
 // ReadSkillBody 读库内某个 skill 的正文。
+//
+// 每调一次都会把 library.json 重新读一遍。批量取正文(比如搜正文)别用它,
+// 拿 ListSkills 给出的 Path 直接读文件即可;它是给"只按 id 取一条"的调用方准备的。
 func (s *Store) ReadSkillBody(id string) (string, error) {
 	lib, err := s.Load()
 	if err != nil {
@@ -362,11 +427,10 @@ func (s *Store) ReadSkillBody(id string) (string, error) {
 	for _, sk := range lib.Skills {
 		if strings.EqualFold(sk.ID, id) {
 			path := filepath.Join(s.dir, filepath.FromSlash(sk.RelPath))
-			raw, err := os.ReadFile(path)
+			body, err := skillmd.ReadBody(path)
 			if err != nil {
 				return "", fmt.Errorf("store: 读取 %s 的正文失败(%s): %w", id, path, err)
 			}
-			_, _, body, _, _ := skillmd.ParseSkill(raw)
 			return body, nil
 		}
 	}
@@ -374,43 +438,27 @@ func (s *Store) ReadSkillBody(id string) (string, error) {
 }
 
 // ExportMCPFile 把库里的 MCP 导出成 {"version":1,"servers":[...]} 写到 path。
-// 导出前备份已存在的目标文件;运行时不导出运行时字段。
+// 导出前备份已存在的目标文件;运行时字段不会写出去(Load 已清掉它们)。
 func (s *Store) ExportMCPFile(path string) (int, error) {
 	lib, err := s.Load()
 	if err != nil {
 		return 0, err
 	}
 
-	abs, err := filepath.Abs(path)
+	abs, err := absPath(path, "导出路径")
 	if err != nil {
-		return 0, fmt.Errorf("store: 导出路径 %q 无法绝对化: %w", path, err)
-	}
-	abs = filepath.Clean(abs)
-
-	out := struct {
-		Version int               `json:"version"`
-		Servers []model.MCPServer `json:"servers"`
-	}{Version: Version, Servers: []model.MCPServer{}}
-
-	for _, m := range lib.MCPServers {
-		m.SourceFile = "" // 运行时字段不导出
-		m.SourceKind = ""
-		out.Servers = append(out.Servers, m)
-	}
-
-	raw, err := json.MarshalIndent(out, "", "  ")
-	if err != nil {
-		return 0, fmt.Errorf("store: 序列化导出内容失败: %w", err)
-	}
-	raw = append(raw, '\n')
-
-	if err := s.backupExisting(abs); err != nil {
 		return 0, err
 	}
-	if err := config.WriteFileAtomic(abs, raw); err != nil {
-		return 0, fmt.Errorf("store: 写入导出文件 %s 失败: %w", abs, err)
+
+	servers := append([]model.MCPServer{}, lib.MCPServers...)
+	raw, err := marshalMCPFile(servers)
+	if err != nil {
+		return 0, err
 	}
-	return len(out.Servers), nil
+	if err := s.writeFileWithBackup(abs, raw); err != nil {
+		return 0, err
+	}
+	return len(servers), nil
 }
 
 // ExportSkill 把库里某个 skill 写到 <destRoot>/<id>/SKILL.md。
@@ -438,18 +486,14 @@ func (s *Store) ExportSkill(id, destRoot string) (string, error) {
 		return "", fmt.Errorf("store: 读取库内 skill %s 失败(%s): %w", id, src, err)
 	}
 
-	absRoot, err := filepath.Abs(destRoot)
+	absRoot, err := absPath(destRoot, "导出目标目录")
 	if err != nil {
-		return "", fmt.Errorf("store: 导出目标目录 %q 无法绝对化: %w", destRoot, err)
-	}
-	absRoot = filepath.Clean(absRoot)
-
-	dest := filepath.Join(absRoot, found.ID, "SKILL.md")
-	if err := s.backupExisting(dest); err != nil {
 		return "", err
 	}
-	if err := config.WriteFileAtomic(dest, raw); err != nil {
-		return "", fmt.Errorf("store: 写入 %s 失败: %w", dest, err)
+
+	dest := filepath.Join(absRoot, found.ID, "SKILL.md")
+	if err := s.writeFileWithBackup(dest, raw); err != nil {
+		return "", err
 	}
 	return dest, nil
 }
@@ -539,22 +583,4 @@ func (s *Store) Stats() (Stats, error) {
 		st.Backups = len(backups)
 	}
 	return st, nil
-}
-
-// IDSet 把 MCP 列表压成 id 集合(小写),供往返一致性断言用。
-func IDSet(servers []model.MCPServer) map[string]struct{} {
-	out := make(map[string]struct{}, len(servers))
-	for _, m := range servers {
-		out[strings.ToLower(m.ID)] = struct{}{}
-	}
-	return out
-}
-
-// SkillMetaSet 把 skill 压成 "id|name|description" 集合,供往返一致性断言用。
-func SkillMetaSet(skills []model.Skill) map[string]struct{} {
-	out := make(map[string]struct{}, len(skills))
-	for _, sk := range skills {
-		out[strings.ToLower(sk.ID)+"|"+sk.Name+"|"+sk.Description] = struct{}{}
-	}
-	return out
 }

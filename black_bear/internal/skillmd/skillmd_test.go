@@ -381,3 +381,34 @@ func TestRepositorySkillPassesOwnValidator(t *testing.T) {
 		}
 	}
 }
+
+// TestParseFileReportsEveryUnknownKey frontmatter 里每个不认识的键都要各报一条 info。
+// 旧实现按 (level, code) 去重,只会留下第一个:修掉一个又冒出一个,像在打地鼠。
+func TestParseFileReportsEveryUnknownKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "SKILL.md")
+	body := "---\nname: multi\ndescription: d\nversion: 1\nlicense: MIT\n---\n" +
+		strings.Repeat("正文内容。", 10) + "\n"
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("写文件: %v", err)
+	}
+
+	sk, err := ParseFile(path, dir, "multi")
+	if err != nil {
+		t.Fatalf("ParseFile: %v", err)
+	}
+	var unknown []string
+	for _, it := range sk.Issues {
+		if it.Code == codeUnknownKey {
+			unknown = append(unknown, it.Message)
+		}
+	}
+	if len(unknown) != 2 {
+		t.Fatalf("version 与 license 应各报一条 unknown_key,实际 %d 条: %v", len(unknown), unknown)
+	}
+	for _, it := range sk.Issues {
+		if it.Code == CodeBOM {
+			t.Fatalf("没有 BOM 的文件不该报 %s: %+v", CodeBOM, sk.Issues)
+		}
+	}
+}

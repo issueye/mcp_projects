@@ -92,16 +92,19 @@ func (a *App) groupStatus(id string) gateway.Status {
 }
 
 // groupStateLabel 把状态压成列表右端的短标签。
+// 端点只要有成员没连上就照常服务其余成员，但列表上得让人一眼看出"这个组不完整"。
 func groupStateLabel(st gateway.Status) (label string, danger bool) {
 	switch {
-	case st.Running && st.Tools > 0:
-		return "运行中", false
-	case st.Running && st.Tools == 0:
-		return "运行中 · 0 工具", true
-	case st.ErrText != "":
-		return "启动失败", true
-	default:
+	case !st.Running:
 		return "未运行", false
+	case st.ErrText != "" && st.Tools == 0:
+		return "成员全失败", true
+	case st.ErrText != "":
+		return "部分成员失败", true
+	case st.Tools == 0:
+		return "运行中 · 0 工具", true
+	default:
+		return "运行中", false
 	}
 }
 
@@ -157,11 +160,18 @@ func (a *App) groupDetail(c *ui.Context, tk *theme.Tokens) {
 			display.Text(c, "SSE：GET 建立事件流，消息走 POST /mcp/{id}/message；Streamable HTTP：单端点 POST。",
 				display.TextProps{FontSize: 10, Type: display.TextSecondary, Rows: 2})
 
+			if st.ErrText != "" {
+				feedback.Alert(c, st.ErrText, feedback.AlertProps{
+					Type: feedback.Error,
+					Description: "端点本身在运行（三个元工具可用），但没连上的成员不可调用。" +
+						"修好成员后「停止端点」再「启动端点」即可重试。",
+				})
+			}
+
 			layout.Divider(c, layout.DividerProps{Label: fmt.Sprintf("成员 · %d", len(g.Members))})
 			a.drawGroupMembers(c, tk, st)
 
 			ui.Row(c).Gap(8).Children(func() {
-				busy := a.busy != ""
 				if st.Running {
 					stop := action.Button(c, "停止端点", action.ButtonProps{Size: theme.Small})
 					if stop.Clicked() {
@@ -172,9 +182,6 @@ func (a *App) groupDetail(c *ui.Context, tk *theme.Tokens) {
 					if start.Clicked() {
 						a.setGroupEnabled(g.ID, true)
 					}
-				}
-				if busy {
-					// 导出走异步，按钮在忙时禁用（与库页一致）。
 				}
 			})
 			if a.busy != "" {
@@ -202,7 +209,7 @@ func (a *App) groupDetail(c *ui.Context, tk *theme.Tokens) {
 	area.Grow(1).FillWidth()
 }
 
-// groupMembers 画成员与它们的连接状态。
+// drawGroupMembers 画成员与它们的连接状态。
 func (a *App) drawGroupMembers(c *ui.Context, tk *theme.Tokens, st gateway.Status) {
 	if len(st.Members) == 0 {
 		display.Text(c, "端点未运行；启动后会逐个连接成员。",

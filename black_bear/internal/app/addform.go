@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"blackbear/internal/model"
-	"blackbear/internal/probe"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/lobehub/lobe-mygo/pkg/display"
@@ -135,7 +134,9 @@ func (a *App) parseAddForm() (model.MCPServer, error) {
 		return model.MCPServer{}, fmt.Errorf("id 不合法：只允许 1..32 位小写字母、数字、- 与 _")
 	}
 
-	srv := model.MCPServer{ID: id, Enabled: &a.addEnabled}
+	// 指针指向局部副本而不是 a.addEnabled：模型条目会被写盘，不该攥着界面状态变量的地址。
+	enabled := a.addEnabled
+	srv := model.MCPServer{ID: id, Enabled: &enabled}
 	if a.addTransIdx == 0 {
 		srv.Transport = model.TransportStdio
 		srv.Command = strings.TrimSpace(a.addCommand)
@@ -211,6 +212,7 @@ func (a *App) performAdd() {
 	target := strings.TrimSpace(a.addTarget)
 	probeAfter := a.addProbe
 	probeTimeout := time.Duration(a.cfg.ProbeTimeoutSec) * time.Second
+	probeFn := a.probeFn() // 与详情页的「连接并列出工具」共用同一个注入点
 	storeRef := a.deps.Store
 
 	runAsync(a, "保存 MCP "+srv.ID, func() (string, error) {
@@ -232,7 +234,7 @@ func (a *App) performAdd() {
 			msg += "（覆盖同 id 条目）"
 		}
 		if probeAfter {
-			res, perr := probe.Probe(context.Background(), srv, probeTimeout)
+			res, perr := probeFn(context.Background(), srv, probeTimeout)
 			if perr != nil {
 				return msg + "；探测失败：" + perr.Error(), nil
 			}

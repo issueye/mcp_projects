@@ -42,6 +42,10 @@ type Deps struct {
 	Scanned []model.MCPServer
 	// Skills 是启动时从 skillRoots 扫描到的 skill(来源=目录)。
 	Skills []model.Skill
+	// ScanProblems 是启动时扫描遇到的问题(坏掉的 mcp.json、被跳过的条目、
+	// 不存在的路径……),由 scan.Run 产出;bb_status 与管理台设置页会把它亮出来,
+	// 免得列表悄悄少几项而没人知道。
+	ScanProblems []scan.Problem
 
 	ProbeFn func(ctx context.Context, srv model.MCPServer, timeout time.Duration) (probe.ProbeResult, error)
 	CallFn  func(ctx context.Context, srv model.MCPServer, tool string, args map[string]any, timeout time.Duration) (probe.CallResult, error)
@@ -340,7 +344,11 @@ func (d Deps) mergeSkills(idPrefix string) ([]model.Skill, error) {
 	return out, nil
 }
 
-// loadSkillBody 取某个 skill 的正文:目录来源从内存/文件,库来源从库内副本。
+// loadSkillBody 取某个 skill 的正文:目录来源优先用启动时读进内存的那份,
+// 库来源直接读库内副本(ListSkills 给的 Path 就指向它)。找不到 id 时 ok=false。
+//
+// 不走 Store.ReadSkillBody:它每调一次就把 library.json 整个重新读一遍、解析
+// 一遍;而搜正文时每个候选 skill 都要取一次正文,库越大白费的解析越多。
 func (d Deps) loadSkillBody(id string) (model.Skill, string, bool) {
 	id = strings.TrimSpace(id)
 
@@ -349,28 +357,48 @@ func (d Deps) loadSkillBody(id string) (model.Skill, string, bool) {
 			if sk.Body != "" {
 				return sk, sk.Body, true
 			}
-			fresh, err := skillmd.ParseFile(sk.Path, sk.Root, sk.ID)
+			fresh, err := skillmd.ReadBody(sk.Path)
 			if err == nil {
-				return sk, fresh.Body, true
+				return sk, fresh, true
 			}
 			return sk, sk.Body, true
 		}
 	}
 
-	if d.Store != nil {
-		if body, err := d.Store.ReadSkillBody(id); err == nil {
-			libs, lerr := d.Store.ListSkills("")
-			if lerr == nil {
-				for _, sk := range libs {
-					if strings.EqualFold(sk.ID, id) {
-						return sk, body, true
-					}
-				}
+	if d.Store == nil {
+		return model.Skill{}, "", false
+	}
+	libs, err := d.Store.ListSkills("")
+	if err != nil {
+		return model.Skill{}, "", false
+	}
+	for _, sk := range libs {
+		if strings.EqualFold(sk.ID, id) {
+			body, err := skillmd.ReadBody(sk.Path)
+			if err != nil {
+				return model.Skill{}, "", false
 			}
-			return model.Skill{ID: id, Name: id, Body: body}, body, true
+			return sk, body, true
 		}
 	}
 	return model.Skill{}, "", false
+}
+
+// skillBody 取 sk 的正文,搜正文用。sk 来自 mergeSkills:目录来源在 d.Skills 里
+// 有一份带正文的副本,库来源的 Path 指向库内副本。读不到就当没有正文。
+func (d Deps) skillBody(sk model.Skill) string {
+	for _, s := range d.Skills {
+		if strings.EqualFold(s.ID, sk.ID) && s.Body != "" {
+			return s.Body
+		}
+	}
+	if sk.Path == "" {
+		return ""
+	}
+	if body, err := skillmd.ReadBody(sk.Path); err == nil {
+		return body
+	}
+	return ""
 }
 
 // ---------------- bb_status ----------------
@@ -384,6 +412,7 @@ type configSummary struct {
 	ProbeTimeoutSec int      `json:"probeTimeoutSec"`
 	CallTimeoutSec  int      `json:"callTimeoutSec"`
 	MaxScanDepth    int      `json:"maxScanDepth"`
+	GatewayPort     int      `json:"gatewayPort"`
 }
 
 type statusOut struct {
@@ -392,11 +421,13 @@ type statusOut struct {
 	ConfigPath      string        `json:"configPath"`
 	Config          configSummary `json:"config"`
 	MissingMCPFiles []string      `json:"missingMcpFiles"`
-	LibraryMCP      int           `json:"libraryMcpServers"`
-	LibrarySkills   int           `json:"librarySkills"`
-	Backups         int           `json:"libraryBackups"`
-	ScannedMCP      int           `json:"scannedMcpServers"`
-	ScannedSkills   int           `json:"scannedSkills"`
+	// ScanProblems 是启动时扫描遇到的问题;missing=true 的只是缺省候选里不存在的路径。
+	ScanProblems  []scan.Problem `json:"scanProblems"`
+	LibraryMCP    int            `json:"libraryMcpServers"`
+	LibrarySkills int            `json:"librarySkills"`
+	Backups       int            `json:"libraryBackups"`
+	ScannedMCP    int            `json:"scannedMcpServers"`
+	ScannedSkills int            `json:"scannedSkills"`
 }
 
 func statusTool(d Deps) Handler[statusIn, statusOut] {
@@ -409,6 +440,7 @@ func statusTool(d Deps) Handler[statusIn, statusOut] {
 			DataDir:         d.DataDir,
 			ConfigPath:      config.Path(d.DataDir),
 			MissingMCPFiles: []string{},
+			ScanProblems:    []scan.Problem{},
 			ScannedMCP:      len(d.Scanned),
 			ScannedSkills:   len(d.Skills),
 			Config: configSummary{
@@ -418,11 +450,15 @@ func statusTool(d Deps) Handler[statusIn, statusOut] {
 				ProbeTimeoutSec: cfg.ProbeTimeoutSec,
 				CallTimeoutSec:  cfg.CallTimeoutSec,
 				MaxScanDepth:    cfg.MaxScanDepth,
+				GatewayPort:     cfg.GatewayPort,
 			},
 		}
 
 		if d.DataDir != "" {
 			out.MissingMCPFiles = nonNil(config.MissingMCPFiles(cfg))
+		}
+		if d.ScanProblems != nil {
+			out.ScanProblems = d.ScanProblems
 		}
 
 		if d.Store != nil {
@@ -441,8 +477,8 @@ func statusTool(d Deps) Handler[statusIn, statusOut] {
 		fmt.Fprintf(&sb, "black_bear %s\n", ServerVersion)
 		fmt.Fprintf(&sb, "数据目录: %s\n", out.DataDir)
 		fmt.Fprintf(&sb, "配置文件: %s\n", out.ConfigPath)
-		fmt.Fprintf(&sb, "超时: 探测 %ds / 调用 %ds;扫描深度 %d\n",
-			out.Config.ProbeTimeoutSec, out.Config.CallTimeoutSec, out.Config.MaxScanDepth)
+		fmt.Fprintf(&sb, "超时: 探测 %ds / 调用 %ds;扫描深度 %d;网关端口 %d\n",
+			out.Config.ProbeTimeoutSec, out.Config.CallTimeoutSec, out.Config.MaxScanDepth, out.Config.GatewayPort)
 		fmt.Fprintf(&sb, "mcp 文件 %d 个(未找到 %d 个)\n", len(out.Config.MCPFiles), len(out.MissingMCPFiles))
 		fmt.Fprintf(&sb, "库: %d 个 MCP / %d 个 SKILL / %d 个备份\n",
 			out.LibraryMCP, out.LibrarySkills, out.Backups)
@@ -450,8 +486,38 @@ func statusTool(d Deps) Handler[statusIn, statusOut] {
 		if len(out.MissingMCPFiles) > 0 {
 			fmt.Fprintf(&sb, "\n未找到的 mcp 文件:\n- %s", strings.Join(out.MissingMCPFiles, "\n- "))
 		}
+		// 文字里只强调"配置里有、实际没用上"的那些:列表因此少了条目,
+		// 不说一声的话模型会以为机器上就是没有。
+		if problems := activeProblems(out.ScanProblems); len(problems) > 0 {
+			fmt.Fprintf(&sb, "\n注意:扫描时有 %d 处配置没能用上(列表里因此缺少条目):", len(problems))
+			for _, p := range problems {
+				fmt.Fprintf(&sb, "\n- %s", p.Path)
+				if p.Message != "" {
+					fmt.Fprintf(&sb, ":%s", firstLine(p.Message))
+				}
+				for _, it := range p.Issues {
+					fmt.Fprintf(&sb, "\n  [%s] %s: %s", it.Level, it.Code, it.Message)
+				}
+			}
+		}
 		return textResult(sb.String()), out, nil
 	}
+}
+
+// activeProblems 过滤掉"路径不存在"的条目:缺省候选里本来就有不存在的,
+// 它们已经由 MissingMCPFiles 单列,不算扫描出了问题。
+func activeProblems(problems []scan.Problem) []scan.Problem {
+	var out []scan.Problem
+	for _, p := range problems {
+		if !p.Missing {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func firstLine(s string) string {
+	return strings.SplitN(s, "\n", 2)[0]
 }
 
 // nonNil 保证切片不为 nil(输出 schema 要求数组而非 null)。
@@ -959,8 +1025,8 @@ func matchSkill(d Deps, sk model.Skill, lowerQuery string) (string, bool) {
 		return "命中 description: " + truncateRunes(sk.Description, 160), true
 	}
 
-	_, body, ok := d.loadSkillBody(sk.ID)
-	if !ok || body == "" {
+	body := d.skillBody(sk)
+	if body == "" {
 		return "", false
 	}
 	idx := strings.Index(strings.ToLower(body), lowerQuery)
@@ -1285,6 +1351,3 @@ func exportTool(d Deps) Handler[exportIn, exportOut] {
 		}
 	}
 }
-
-// 让编译器确认 mcpgo 被使用(registerMCPTool 的 Handler 签名依赖它)。
-var _ mcpgo.CallToolResult = CallToolResult{}

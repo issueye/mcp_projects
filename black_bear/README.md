@@ -21,11 +21,12 @@ stdio MCP server，两处共用同一套数据目录、同一个自建库、同�
 # 作为 stdio MCP server 运行（无窗口，stdout 是协议通道）
 .\bin\black-bear.exe mcp
 
-# 打印版本、数据目录、配置摘要与库统计
+# 打印版本、数据目录、配置摘要与库统计（纯只读，不会创建数据目录）
 .\bin\black-bear.exe version
 
-# 覆盖数据目录（也可用环境变量 BLACK_BEAR_DATA）
+# 覆盖数据目录（也可用环境变量 BLACK_BEAR_DATA；-data 写在子命令前后都行）
 .\bin\black-bear.exe -data D:\bb-data
+.\bin\black-bear.exe mcp -data D:\bb-data
 ```
 
 直接 `go build`/`go run` 也可以，但产物带控制台窗口；发布形态请用 `build.bat`。
@@ -39,7 +40,7 @@ stdio MCP server，两处共用同一套数据目录、同一个自建库、同�
 | `config.json` | 扫描配置（见下） |
 | `library.json` | 自建库：MCP 条目 + SKILL 元信息 |
 | `skills/<id>/SKILL.md` | 导入到库的 SKILL 全文 |
-| `library.json.bak-<时间戳>`、`skills/<id>/SKILL.md.bak-<时间戳>` | 每次写库/导出前的备份 |
+| `library.json.bak-<时间戳>`、`skills/<id>/SKILL.md.bak-<时间戳>` | 每次写库/导出前的备份；同一秒内连写会追加序号（`.bak-<时间戳>-2`），不覆盖前一份 |
 
 `config.json` 字段：
 
@@ -148,11 +149,17 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
   标签、成员连接状态，可启动/停止端点、导出该组为 mcp.json。
 - **添加 MCP**：MCP 页头「添加 MCP」打开表单：id / 传输 / 命令 / 参数 / URL / env（值只写盘、
   列表与结果只显示键名）；可选「保存到自建库」或「写入 mcp.json（先备份、二次确认）」，
-  并可勾选保存后探测一次。
+  并可勾选保存后探测一次。写入 mcp.json 是**无损合并**：只替换/追加同 id 的那一条，
+  其余条目、本工具不认识的字段（`headers`、`type`……）、文件形态与键顺序都原样保留；
+  目标文件坏到扫描器读不了时直接报错、一个字节都不动。
 - **设置**：`mcpFiles` / `skillRoots` / `searchRoots` / 「超时与深度」分组卡片；保存与放弃在页头，
   草稿有改动时显示「未保存」标签，「放弃修改」随之启用；保存后立即按新配置重扫。
+  上次扫描出过问题时多一张「扫描问题」卡片（见下）。
 - **空状态**：没有数据或没有匹配项时给 `display.Empty` + 下一步按钮（重新扫描 / 去设置页 /
   去库页导入 / 清除筛选），不白屏。
+- **扫描问题不静默**：某个 mcp.json 坏了、条目因缺 id / transport 非法被跳过、skill 根不是目录
+  ——这些都意味着「配置说有、实际没用上」。刷新后状态条给一句摘要（`扫描时有 N 处配置没能用上`），
+  设置页逐条列出原因；路径**不存在**不算在内（缺省候选本来就有不存在的，设置页单独提示）。
 - **详情面板只在 MCP / SKILL 页出现**：库与设置页没有选中项，直接铺满主区，不占空白栏。
 - **状态条**：扫描到的 MCP/SKILL 数、库条目数、最近一次操作耗时、进行中的操作、最近错误。
 
@@ -170,7 +177,9 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
 | SSE（legacy） | `GET /mcp/{组名}` 建事件流；上行 `POST /mcp/{组名}/message` |
 | SSE 兼容别名 | `GET /mcp/{组名}/sse`（给按 `baseURL + /sse` 拼路径的客户端） |
 
-- 启动时逐个连接成员（stdio 起子进程、http 建连接）并记住它们的 `tools/list`。
+- 启动时**并发**连接成员（stdio 起子进程、http 建连接），总耗时取决于最慢的那个；连接规则与
+  「连接并列出工具」共用同一套（`probe.DefaultDial`），不会出现"探测能连上、网关却连不上"。
+  stdio 成员的 stderr 会被持续排空 —— mcp-go 自己不读它，没人读时成员写满管道就会卡死。
   **端点本身只暴露三个元工具**，不把成员的 N×M 个工具直接铺进 `tools/list`：
 
   | 元工具 | 作用 | 参数 |
@@ -179,9 +188,19 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
   | `mcp_tool_info` | 看某个工具的说明与 `inputSchema` | `server`、`tool` |
   | `mcp_tool_call` | 调用某个成员工具 | `server`、`tool`、`arguments?` |
 
-- 成员连不上只让该成员失败：端点照常服务其余成员（三个元工具始终在），状态显示工具数与失败原因；
-  重启端点即可重试。未知 server/tool 返回 `isError`（`gateway.member_unreachable` 等），端点不崩。
+- 成员连不上只让该成员失败：端点照常服务其余成员（三个元工具始终在），状态显示工具数与失败原因，
+  列表标签为「部分成员失败」/「成员全失败」；停止端点再启动即可重试。未知 server/tool 返回 `isError`
+  （`gateway.member_unreachable` 等），端点不崩。工具名的查找不分大小写，但转发给成员的是成员
+  自己报的规范名。
+- 成员 id 没变但**配置变了**（改了 command / url / env），或者成员后来才导入库：下一次收敛会自动
+  重建端点把它接上，不用手动重启。
+- 端点收敛（`Manager.Apply`）串行执行：连续点「启动/停止」、建组、改成员不会各起一份端点而漏掉
+  前一份的成员进程；收敛途中端口被改或管理台退出，迟到的端点也会连同成员连接一起关掉。
 - 组未运行 / 不存在时返回 404 + JSON-RPC error（`gateway.group_not_running`）。
+- **只服务本机**：除了监听 `127.0.0.1`，入口还校验 `Host` 头，只接受 `127.0.0.1` / `localhost` /
+  `[::1]`，其余返回 403 + `gateway.host_forbidden`。这是为了挡 DNS rebinding：恶意网页把自己的域名
+  解析到 `127.0.0.1` 之后，请求对它来说就是同源的，能直接经 `mcp_tool_call` 调用成员工具。
+  若客户端用机器名或 hosts 别名访问本机端点，需要改成 `127.0.0.1`。
 - 成员必须是**自建库**里的 id；组存在 `library.json` 的 `groups` 字段，向后兼容（老库没有该字段也能读）。
 
 ## MCP 工具（11 个）
@@ -190,7 +209,7 @@ stdio：`black-bear mcp`。工具名是公开契约，不要改。
 
 | 工具 | 作用 | 风险标注 |
 |---|---|---|
-| `bb_status` | 数据目录、配置摘要、库统计 | 只读 |
+| `bb_status` | 数据目录、配置摘要（含 `gatewayPort`）、未找到的 mcp 文件、**扫描问题**、库统计 | 只读 |
 | `bb_scan` | 扫描指定 mcp.json / skill 目录（不写库） | 只读 |
 | `bb_mcp_list` | 列 MCP（文件 + 库，id 前缀过滤） | 只读 |
 | `bb_mcp_probe` | 连接并列出真实工具（起子进程/建连接） | 有副作用 |
@@ -211,6 +230,12 @@ stdio：`black-bear mcp`。工具名是公开契约，不要改。
   `probe.call_failed` / `probe.timeout`。
 - **env 的安全边界**：工具结果只给 env 的**键名**（`envKeys`），值不会进
   `structuredContent`；导出到磁盘时才会写真实值（那是显式写盘动作）。UI 同样只显示键名。
+  子进程带出来的文本（错误信息、stderr 尾部、网关成员的连接错误）不受本工具控制，
+  所以一律按 env 值打码：长度 ≥ 6 字节的值出现在这些文本里会被替换成 `***`
+  （`probe.RedactSecrets`）——server 把配置连 token 一起打印出来是常见事故。
+- **扫描问题不静默**：启动时坏掉的 mcp.json、被跳过的条目、不是目录的 skill 根，都记在
+  `bb_status` 的 `scanProblems` 里并在文本结果中列出（`missing: true` 的只是不存在的缺省候选，
+  不算问题）。列表工具少了几项时先看这里，别以为机器上就是没有。
 
 ## 开发
 
@@ -223,9 +248,15 @@ go test ./...              # 全量(含真实 stdio 端到端,会编译一次 ex
 go test -short ./...       # 快速回归(跳过端到端)
 ```
 
-测试覆盖：`config` / `skillmd` / `scan` / `store` / `probe` / `mcp` / `app` 七个包；
+测试覆盖：`config` / `skillmd` / `scan` / `store` / `probe` / `gateway` / `mcp` / `app` 八个包；
 `app` 用 `ui.NewTester` 无窗口跑整窗视图（渲染、切页、env 打码、探测/调用结果）；
-`mcp` 的 `TestStdioEndToEnd` 编译真实 exe 走一遍 stdio 握手。
+`mcp` 的 `TestStdioEndToEnd` 编译真实 exe 走一遍 stdio 握手；
+`gateway` 的 `TestStdioMemberStderrIsDrained` 让测试二进制自己充当子进程（先往 stderr 灌几百 KB
+再应答），端到端守住"成员的 stderr 必须有人读"。
+
+`.gitattributes` 把 `*.go` 固定为 LF：`gofmt -l` 会把 CRLF 报成未格式化，而
+`core.autocrlf=true` 会在每次 checkout 时把工作区写回 CRLF，不固定的话 SPEC 8.1 的
+`gofmt -l .` 验收会反复失效。其它文件类型仍交给各人的 autocrlf 配置。
 
 ## 已知限制
 
@@ -235,10 +266,12 @@ go test -short ./...       # 快速回归(跳过端到端)
   或先用 `bb_import` 进库。
 - 同目录下多个 `*.skill.md` 共享父目录名作 id，会互相覆盖（一个目录放一个 skill）。
 - 库文件并发写是 last-writer-wins（GUI 与 stdio server 同时写会丢更新）。
-- 备份文件名精确到秒，同一秒内两次写会互相覆盖。
+- 备份只增不删：每次写库/导出都会留一份 `.bak-*`，目前没有保留上限，需要时手工清理。
 - 配置组网关随管理台进程启动：关掉窗口端点就消失；端口被占用时只报一条错误，管理台仍可用。
-- 网关 V1 只绑 `127.0.0.1`、不带鉴权；给外网/容器用之前先加 Bearer。
-- 组端点的成员连接在启动时建立，成员进程崩溃后不会自动重连，需要「重启端点」。
+- 网关没有鉴权，只靠"监听 `127.0.0.1` + 校验 Host 头"限制为本机可用；本机任何进程都能调用
+  端点。给外网/容器用之前先加 Bearer。
+- 组端点的成员连接在启动时建立，成员**进程崩溃**后不会自动重连，需要停止端点再启动
+  （成员配置变化则会自动重建）。
 
 ## 与 `mcp_projects` 其它模块的差异
 
@@ -262,7 +295,7 @@ black_bear/
 │   ├── model/               # 共享结构体(Issue / MCPServer / Skill)
 │   ├── config/              # 数据目录解析 + config.json 原子读写
 │   ├── skillmd/             # frontmatter 解析与校验
-│   ├── scan/                # mcp.json 解析 + skill 目录递归
+│   ├── scan/                # mcp.json 解析 + skill 目录递归 + 按配置全量扫描(Run)
 │   ├── store/               # library.json、导入导出、备份
 │   ├── probe/               # MCP 连接探测与工具调用
 │   ├── gateway/             # 配置组网关:聚合成员工具 + /mcp/{组名} 双传输端点

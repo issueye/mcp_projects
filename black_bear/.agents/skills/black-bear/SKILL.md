@@ -10,7 +10,9 @@ black_bear 同时是**桌面管理台**和**stdio MCP server**。作为 agent，
 
 ## 起手式（不要跳步）
 
-1. `bb_status`：确认数据目录、扫描到的 mcp 文件（含"未找到"）、库统计。先知道自己在管哪份数据。
+1. `bb_status`：确认数据目录、扫描到的 mcp 文件（含"未找到"）、**扫描问题**（`scanProblems`）、库统计。
+   先知道自己在管哪份数据。`scanProblems` 里有非 `missing` 的条目，就说明某个 mcp.json 坏了、
+   或有条目被跳过 —— 列表里缺的项缺在那里，别以为机器上就是没有。
 2. `bb_mcp_list` / `bb_skill_list`：看有什么。都支持 `idPrefix` 前缀过滤。
 3. `bb_scan`：扫描一个尚未纳入配置的 `mcp.json` 或 skill 目录，只看发现项，**不写库**。
 4. `bb_mcp_probe`：连接某个 MCP 并列出它的真实工具；

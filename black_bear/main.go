@@ -7,6 +7,7 @@
 //	black-bear version      打印版本与数据目录
 //	black-bear -data <dir>  覆盖数据目录
 //
+// -data 写在子命令前后都行(black-bear mcp -data <dir>)。
 // 数据目录优先级:-data 参数 > 环境变量 BLACK_BEAR_DATA > <UserHome>/.adago/black_bear。
 package main
 
@@ -18,12 +19,11 @@ import (
 	"blackbear/internal/app"
 	"blackbear/internal/config"
 	"blackbear/internal/mcp"
-	"blackbear/internal/model"
 	"blackbear/internal/scan"
 	"blackbear/internal/store"
 )
 
-// exitCode 是 main 的返回码,便于单测与延迟退出。
+// main 的返回码即进程退出码:0 正常,1 运行失败,2 用法错误。
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
@@ -37,8 +37,14 @@ func run(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-
 	cmd := fs.Arg(0)
+	// flag 包遇到第一个非选项参数就停。子命令后面还带着参数的话再解析一遍:
+	// 否则 `black-bear mcp -data X` 会静默忽略 -data,让服务悄悄用错数据目录。
+	if rest := fs.Args(); len(rest) > 1 {
+		if err := fs.Parse(rest[1:]); err != nil {
+			return 2
+		}
+	}
 
 	dir, err := config.ResolveDataDir(*dataDir)
 	if err != nil {
@@ -59,37 +65,61 @@ func run(args []string) int {
 	}
 }
 
-// runMCP 启动 stdio MCP server。
+// loadDeps 走一遍"加载配置 → 开库 → 扫描",装出 MCP server 与管理台共用的依赖。
 //
-// 注意:stdout 是 JSON-RPC 通道,本函数与 mcp 包内都不能往 stdout 打印任何文本;
-// 所有日志/诊断必须走 stderr(os.Stderr),否则客户端会解析失败。
-func runMCP(dir string) int {
+// 扫描出的路径级问题打进 stderr:stdio 模式下它是唯一不破坏协议的出口。
+// 管理台窗口看不到 stderr,但同样的问题会随 Deps.ScanProblems 带进界面。
+func loadDeps(dir string) (mcp.Deps, error) {
 	cfg, err := config.Load(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "加载配置失败:", err)
-		return 1
+		return mcp.Deps{}, fmt.Errorf("加载配置失败: %w", err)
 	}
 	cfg.Normalize()
 
 	st, err := store.Open(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "打开库失败:", err)
+		return mcp.Deps{}, fmt.Errorf("打开库失败: %w", err)
+	}
+
+	res := scan.Run(*cfg)
+	for _, p := range res.Problems {
+		if p.Missing {
+			continue // 缺省候选里本来就有不存在的,不算问题
+		}
+		fmt.Fprintf(os.Stderr, "扫描 %s 有问题", p.Path)
+		if p.Message != "" {
+			fmt.Fprintf(os.Stderr, ":%s\n", p.Message)
+		} else {
+			fmt.Fprint(os.Stderr, "\n")
+		}
+		for _, it := range p.Issues {
+			fmt.Fprintf(os.Stderr, "  [%s] %s: %s\n", it.Level, it.Code, it.Message)
+		}
+	}
+
+	return mcp.Deps{
+		Cfg:          cfg,
+		DataDir:      dir,
+		Store:        st,
+		Scanned:      res.Servers,
+		Skills:       res.Skills,
+		ScanProblems: res.Problems,
+	}, nil
+}
+
+// runMCP 启动 stdio MCP server。
+//
+// 注意:stdout 是 JSON-RPC 通道,本函数与 mcp 包内都不能往 stdout 打印任何文本;
+// 所有日志/诊断必须走 stderr(os.Stderr),否则客户端会解析失败。
+func runMCP(dir string) int {
+	deps, err := loadDeps(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
 
-	scanned := scanMCPFiles(cfg)
-	skills := scanSkillRoots(cfg)
-
-	deps := mcp.Deps{
-		Cfg:     cfg,
-		DataDir: dir,
-		Store:   st,
-		Scanned: scanned,
-		Skills:  skills,
-	}
-
 	fmt.Fprintf(os.Stderr, "black_bear %s mcp: 数据目录 %s,扫描到 %d 个 MCP / %d 个 SKILL\n",
-		mcp.ServerVersion, dir, len(scanned), len(skills))
+		mcp.ServerVersion, dir, len(deps.Scanned), len(deps.Skills))
 
 	if err := mcp.RunStdio(deps); err != nil {
 		fmt.Fprintln(os.Stderr, "MCP 运行结束(错误):", err)
@@ -100,31 +130,14 @@ func runMCP(dir string) int {
 
 // runGUI 打开桌面管理台。
 //
-// 与 runMCP 共用同一套"加载配置 → 开库 → 扫描"流程,只是最后交给 app 开窗口
-// 而不是 RunStdio。GUI 模式同样不许往 stdout 打日志(窗口进程的 stdout 无用且
-// 可能被管道接管),一律走 stderr。
+// 与 runMCP 共用同一套依赖装配。GUI 模式同样不许往 stdout 打日志(窗口进程的
+// stdout 无用且可能被管道接管),一律走 stderr。
 func runGUI(dir string) int {
-	cfg, err := config.Load(dir)
+	deps, err := loadDeps(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "加载配置失败:", err)
+		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	cfg.Normalize()
-
-	st, err := store.Open(dir)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "打开库失败:", err)
-		return 1
-	}
-
-	deps := mcp.Deps{
-		Cfg:     cfg,
-		DataDir: dir,
-		Store:   st,
-		Scanned: scanMCPFiles(cfg),
-		Skills:  scanSkillRoots(cfg),
-	}
-
 	if err := app.New(deps).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "管理台退出:", err)
 		return 1
@@ -132,57 +145,9 @@ func runGUI(dir string) int {
 	return 0
 }
 
-// scanMCPFiles 扫描配置里的 mcp.json。// 单个文件坏掉不该让整个 mcp 服务起不来:错误只打到 stderr,继续扫下一个。
-func scanMCPFiles(cfg *config.Config) []model.MCPServer {
-	var out []model.MCPServer
-	seen := map[string]bool{}
-
-	for _, path := range cfg.MCPFiles {
-		servers, issues, err := scan.ParseMCPFile(path)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "跳过 mcp 文件 %s: %v\n", path, err)
-			continue
-		}
-		for _, it := range issues {
-			fmt.Fprintf(os.Stderr, "mcp 文件 %s: [%s] %s: %s\n", path, it.Level, it.Code, it.Message)
-		}
-		for _, s := range servers {
-			key := path + "\x00" + s.ID
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
-// scanSkillRoots 扫描配置里的 skill 根目录。
-func scanSkillRoots(cfg *config.Config) []model.Skill {
-	var out []model.Skill
-
-	for _, root := range cfg.SkillRoots {
-		skills, err := scan.ScanSkillRoot(root, cfg.MaxScanDepth)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "跳过 skill 根 %s: %v\n", root, err)
-			continue
-		}
-		out = append(out, skills...)
-	}
-	// searchRoots 是"按需递归找 SKILL.md"的目录,同样扫进来(深度受 maxScanDepth 限制)。
-	for _, root := range cfg.SearchRoots {
-		skills, err := scan.ScanSkillRoot(root, cfg.MaxScanDepth)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "跳过 search 根 %s: %v\n", root, err)
-			continue
-		}
-		out = append(out, skills...)
-	}
-	return out
-}
-
 // runVersion 打印版本、数据目录与配置摘要,不弹窗。
+//
+// 纯只读:库句柄用 Attach 而不是 Open,不会顺手把数据目录建出来。
 func runVersion(dir string) int {
 	cfg, err := config.Load(dir)
 	if err != nil {
@@ -194,8 +159,8 @@ func runVersion(dir string) int {
 	fmt.Printf("black-bear %s\n", mcp.ServerVersion)
 	fmt.Printf("数据目录: %s\n", dir)
 	fmt.Printf("配置文件: %s\n", config.Path(dir))
-	fmt.Printf("探测超时: %ds  调用超时: %ds  扫描深度: %d\n",
-		cfg.ProbeTimeoutSec, cfg.CallTimeoutSec, cfg.MaxScanDepth)
+	fmt.Printf("探测超时: %ds  调用超时: %ds  扫描深度: %d  网关端口: %d\n",
+		cfg.ProbeTimeoutSec, cfg.CallTimeoutSec, cfg.MaxScanDepth, cfg.GatewayPort)
 	fmt.Printf("mcp 文件: %d 个  skill 根: %d 个  search 根: %d 个\n",
 		len(cfg.MCPFiles), len(cfg.SkillRoots), len(cfg.SearchRoots))
 
@@ -207,11 +172,18 @@ func runVersion(dir string) int {
 		}
 	}
 
-	if st, err := store.Open(dir); err == nil {
-		if stats, err := st.Stats(); err == nil {
-			fmt.Printf("库: %d 个 MCP / %d 个 SKILL / %d 个备份\n",
-				stats.MCPServers, stats.Skills, stats.Backups)
-		}
+	st, err := store.Attach(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "打开库失败:", err)
+		return 1
 	}
+	stats, err := st.Stats()
+	if err != nil {
+		// 库文件坏掉要说出来,别让"库:"这一行悄悄消失。
+		fmt.Printf("库: 读取失败: %v\n", err)
+		return 0
+	}
+	fmt.Printf("库: %d 个 MCP / %d 个 SKILL / %d 个备份\n",
+		stats.MCPServers, stats.Skills, stats.Backups)
 	return 0
 }

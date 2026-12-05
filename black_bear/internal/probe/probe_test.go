@@ -59,12 +59,12 @@ func newFakeMCP(t *testing.T) *server.MCPServer {
 	return srv
 }
 
-// inProcessConnector 返回一个「连接进程内假 server」的 connector。
+// inProcessConnector 返回一个「连接进程内假 server」的 Connector。
 // 这是单测里替代真实 stdio/HTTP 的关键替身。
-func inProcessConnector(t *testing.T) connector {
+func inProcessConnector(t *testing.T) Connector {
 	t.Helper()
 	fake := newFakeMCP(t)
-	return func(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error) {
+	return func(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error) {
 		c, err := mcpclient.NewInProcessClient(fake)
 		if err != nil {
 			return nil, nil, err
@@ -76,7 +76,7 @@ func inProcessConnector(t *testing.T) connector {
 	}
 }
 
-func withConnector(t *testing.T, c connector) {
+func withConnector(t *testing.T, c Connector) {
 	t.Helper()
 	restore := setDialForTest(c)
 	t.Cleanup(restore)
@@ -217,7 +217,7 @@ func TestCallTool_IsErrorPassthrough(t *testing.T) {
 
 // TestProbeEmptyToolName 覆盖参数校验:空工具名给 bad_request,不发起连接。
 func TestCallTool_EmptyToolName(t *testing.T) {
-	withConnector(t, func(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error) {
+	withConnector(t, func(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error) {
 		t.Fatal("空 tool 名不该发起连接")
 		return nil, nil, nil
 	})
@@ -232,7 +232,7 @@ func TestCallTool_EmptyToolName(t *testing.T) {
 // TestProbeTimeoutReturnsErrText 验收②「超时返回 errText 而非 panic」:
 // 注入一个会一直阻塞到 ctx 结束的假 client,断言结果为 timeout 且带 errText。
 func TestProbeTimeoutReturnsErrText(t *testing.T) {
-	withConnector(t, func(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error) {
+	withConnector(t, func(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error) {
 		return &blockingClient{}, nil, nil
 	})
 
@@ -292,7 +292,7 @@ func (b *blockingClient) Close() error {
 // TestProbeClosesClientOnSuccess 覆盖成功路径也 Close(不留连接/进程)。
 func TestProbeClosesClientOnSuccess(t *testing.T) {
 	var closed atomic.Bool
-	withConnector(t, func(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error) {
+	withConnector(t, func(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error) {
 		fake := newFakeMCP(t)
 		c, err := mcpclient.NewInProcessClient(fake)
 		if err != nil {
@@ -325,7 +325,7 @@ func (c *closeTracked) Close() error {
 
 // TestProbeValidationErrors 覆盖入参校验:坏 transport / stdio 缺 command / http 缺 url。
 func TestProbeValidationErrors(t *testing.T) {
-	withConnector(t, func(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error) {
+	withConnector(t, func(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error) {
 		t.Fatal("校验失败时不该发起连接")
 		return nil, nil, nil
 	})
@@ -359,7 +359,7 @@ func TestProbeValidationErrors(t *testing.T) {
 // TestProbeErrorDoesNotLeakEnvValues 覆盖安全约束:
 // 失败信息里不许出现 env 的**值**,只允许键名。
 func TestProbeErrorDoesNotLeakEnvValues(t *testing.T) {
-	withConnector(t, func(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error) {
+	withConnector(t, func(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error) {
 		// 模拟「启动子进程失败」:错误文本里带上 cmd。
 		return nil, nil, errors.New("启动子进程失败(command=" + srv.Command + ")")
 	})
@@ -381,6 +381,97 @@ func TestProbeErrorDoesNotLeakEnvValues(t *testing.T) {
 	}
 	if strings.Contains(res.StderrTail, "sk-should-never-appear") {
 		t.Fatalf("stderrTail 泄漏了 env 值: %s", res.StderrTail)
+	}
+}
+
+// leakyClient 是一个会把 env 值回显进错误文本的假客户端,模拟
+// 「server 启动时把整份配置(连 token)打印了出来」这种常见事故。
+type leakyClient struct{ secret string }
+
+func (c *leakyClient) Initialize(context.Context, mcpgo.InitializeRequest) (*mcpgo.InitializeResult, error) {
+	return nil, errors.New("init failed, config API_TOKEN=" + c.secret)
+}
+
+func (c *leakyClient) ListTools(context.Context, mcpgo.ListToolsRequest) (*mcpgo.ListToolsResult, error) {
+	return nil, nil
+}
+
+func (c *leakyClient) CallTool(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+	return nil, nil
+}
+
+func (c *leakyClient) Close() error { return nil }
+
+// TestProbeRedactsChildProcessOutput 覆盖安全约束里真正会漏的那条路:
+// 错误文本与 stderr 尾部来自子进程,不受本工具控制,必须按 env 值打码。
+// 上面那个用例的连接器直接失败、不带 stderr,对 stderrTail 的断言其实是空转。
+func TestProbeRedactsChildProcessOutput(t *testing.T) {
+	const secret = "sk-should-never-appear-leaky"
+	srv := model.MCPServer{
+		ID:        "with-secret",
+		Transport: model.TransportStdio,
+		Command:   "some-cmd",
+		Env:       map[string]string{"API_TOKEN": secret},
+	}
+	withConnector(t, func(ctx context.Context, _ model.MCPServer) (Client, io.Reader, error) {
+		return &leakyClient{secret: secret}, strings.NewReader("boot ok\nconfig API_TOKEN=" + secret + "\nready\n"), nil
+	})
+
+	res, err := Probe(context.Background(), srv, 5*time.Second)
+	if err == nil {
+		t.Fatal("初始化失败应报错")
+	}
+	for name, text := range map[string]string{
+		"err.Error()":    err.Error(),
+		"res.ErrText":    res.ErrText,
+		"res.StderrTail": res.StderrTail,
+	} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("%s 泄漏了 env 值: %s", name, text)
+		}
+	}
+	// 打码只抹掉机密本身,其余日志要留着,否则没法定位问题。
+	if !strings.Contains(res.StderrTail, "ready") || !strings.Contains(res.StderrTail, "***") {
+		t.Fatalf("stderrTail 应保留非机密内容并带 ***: %q", res.StderrTail)
+	}
+
+	// Call 走的是同一套失败路径,必须同样打码。
+	callRes, err := Call(context.Background(), srv, "any", nil, 5*time.Second)
+	if err == nil {
+		t.Fatal("Call 初始化失败应报错")
+	}
+	if strings.Contains(err.Error(), secret) || strings.Contains(callRes.Text, secret) {
+		t.Fatalf("Call 的错误文本泄漏了 env 值: %v", err)
+	}
+}
+
+func TestRedactSecrets(t *testing.T) {
+	env := map[string]string{
+		"API_TOKEN":   "sk-live-abcdef123456",
+		"DB_PASSWORD": "hunter2hunter2",
+		"DEBUG":       "true",
+		"PORT":        "8080",
+	}
+	cases := []struct{ name, in, want string }{
+		{"长值被打码", "token=sk-live-abcdef123456 ok", "token=*** ok"},
+		{"多个值都打码", "pw=hunter2hunter2 token=sk-live-abcdef123456", "pw=*** token=***"},
+		{"短值不动(避免把普通日志搅乱)", `listen on 8080 debug=true`, `listen on 8080 debug=true`},
+		{"没有命中则原样返回", "nothing secret here", "nothing secret here"},
+	}
+	for _, c := range cases {
+		if got := RedactSecrets(c.in, env); got != c.want {
+			t.Errorf("%s: RedactSecrets(%q) = %q, 期望 %q", c.name, c.in, got, c.want)
+		}
+	}
+
+	// 一个值是另一个的前缀:长的先替换,否则短值会把长值截断成"***456"这种残片。
+	nested := map[string]string{"A": "abcdefghijklmnop", "B": "abcdefgh"}
+	if got := RedactSecrets("key=abcdefghijklmnop", nested); got != "key=***" {
+		t.Errorf("前缀重叠时应整体打码,实际 %q", got)
+	}
+
+	if got := RedactSecrets("plain", nil); got != "plain" {
+		t.Errorf("nil env 应原样返回,实际 %q", got)
 	}
 }
 

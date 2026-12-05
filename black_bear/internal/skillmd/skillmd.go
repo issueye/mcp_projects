@@ -209,9 +209,23 @@ func NormalizeID(s string) string {
 }
 
 // Validate 对一条 Skill 做规则校验,返回 issue 列表(可能为空)。
-// 规则与码见 SPEC 5.2。BOM 检测优先用文件实测(Path 可读时),Path 为空或读不到
-// 就跳过——纯内存无法再判定。
+// 规则与码见 SPEC 5.2。BOM 以文件实测为准:Path 可读时读一次文件来判定,
+// Path 为空或读不到就跳过——纯内存无法再判定。
+//
+// 手里已经有文件内容时不必走这里:ParseFile 会把解析阶段的 BOM 结论直接
+// 交给 validate,不会为了校验再读一遍。
 func Validate(sk model.Skill) []model.Issue {
+	hasBOM := false
+	if sk.Path != "" {
+		if raw, err := os.ReadFile(sk.Path); err == nil {
+			hasBOM = HasBOM(raw)
+		}
+	}
+	return validate(sk, hasBOM)
+}
+
+// validate 是校验的纯函数部分;hasBOM 由调用方给,校验阶段自己不碰文件。
+func validate(sk model.Skill, hasBOM bool) []model.Issue {
 	var issues []model.Issue
 
 	if strings.TrimSpace(sk.Name) == "" {
@@ -259,22 +273,20 @@ func Validate(sk model.Skill) []model.Issue {
 		})
 	}
 
-	if sk.Path != "" {
-		if raw, err := os.ReadFile(sk.Path); err == nil && HasBOM(raw) {
-			issues = append(issues, model.Issue{
-				Level:   model.LevelWarn,
-				Code:    CodeBOM,
-				Message: "文件带 UTF-8 BOM,部分工具会把 BOM 当成内容首字符",
-				Hint:    "用不带 BOM 的 UTF-8 重新保存该文件",
-			})
-		}
+	if hasBOM {
+		issues = append(issues, model.Issue{
+			Level:   model.LevelWarn,
+			Code:    CodeBOM,
+			Message: "文件带 UTF-8 BOM,部分工具会把 BOM 当成内容首字符",
+			Hint:    "用不带 BOM 的 UTF-8 重新保存该文件",
+		})
 	}
 
 	return issues
 }
 
 // ParseFile 读文件并解析 + 校验,一次性产出可直接入列表的 model.Skill。
-// BOM 由文件内容实测,id 由调用方给的目录名归一。
+// BOM 由文件内容实测,id 由调用方给的目录名归一。整个函数只读一次盘。
 func ParseFile(path, root, id string) (model.Skill, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -295,27 +307,21 @@ func ParseFile(path, root, id string) (model.Skill, error) {
 		sk.ModifiedUnix = st.ModTime().Unix()
 	}
 
+	// BOM 已经由 ParseSkill 就同一份字节报过(在 parseIssues 里),这里传 false:
+	// 扫描几百个 skill 时,校验阶段再各读一遍就是双倍 I/O。
 	sk.Issues = append(sk.Issues, parseIssues...)
-	sk.Issues = append(sk.Issues, Validate(sk)...)
-	sk.Issues = dedupIssues(sk.Issues)
+	sk.Issues = append(sk.Issues, validate(sk, false)...)
 	return sk, nil
 }
 
-// dedupIssues 按 (level, code) 去掉重复 issue。BOM 会在解析与校验两处被检出,
-// 去重后只留一条,免得 UI 上同一个问题提示两次。
-func dedupIssues(in []model.Issue) []model.Issue {
-	if len(in) == 0 {
-		return in
+// ReadBody 读一个 SKILL.md 并只返回 frontmatter 下方的正文,不校验。
+// 给"按需取正文"的调用方用(搜索、分页读):这些场景只要正文,不必为每个文件
+// 再跑一遍规则校验。
+func ReadBody(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("skillmd: 读取 %s 失败(检查路径与权限): %w", path, err)
 	}
-	out := make([]model.Issue, 0, len(in))
-	seen := make(map[string]struct{}, len(in))
-	for _, it := range in {
-		key := it.Level + "\x00" + it.Code
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, it)
-	}
-	return out
+	_, _, body, _, _ := ParseSkill(raw)
+	return body, nil
 }

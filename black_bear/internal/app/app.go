@@ -23,6 +23,7 @@ import (
 	"blackbear/internal/mcp"
 	"blackbear/internal/model"
 	"blackbear/internal/probe"
+	"blackbear/internal/scan"
 	"blackbear/internal/skillmd"
 	"blackbear/internal/store"
 
@@ -62,6 +63,9 @@ type App struct {
 
 	servers []model.MCPServer
 	skills  []model.Skill
+	// scanProblems 是最近一次扫描出的问题(坏掉的 mcp.json、被跳过的条目……)。
+	// 设置页逐条列出,状态条给一句摘要;不存下来的话列表缺了条目也没人知道为什么。
+	scanProblems []scan.Problem
 
 	// UI 状态
 	activePage  string
@@ -178,6 +182,11 @@ func New(deps mcp.Deps) *App {
 	a.cfg.Normalize()
 	a.servers = append([]model.MCPServer(nil), deps.Scanned...)
 	a.skills = append([]model.Skill(nil), deps.Skills...)
+	a.scanProblems = deps.ScanProblems
+	// 启动那次扫描是 main 做的;它出过的问题要在首屏就说出来,不能等用户点刷新。
+	a.lastErr = summarizeScanProblems(scan.Result{
+		Servers: a.servers, Skills: a.skills, Problems: a.scanProblems,
+	})
 	a.mergeLibrary()
 	if deps.Store != nil {
 		a.groups, _ = deps.Store.ListGroups()
@@ -187,18 +196,9 @@ func New(deps mcp.Deps) *App {
 	}
 	a.addEnabled = true
 	a.exportPath = filepath.Join(a.dataDir, "group-export.mcp.json")
-	a.gatewayPort()
 	a.pickDefaults()
 	a.refreshLibrary()
 	return a
-}
-
-// gatewayPort 把配置里的网关端口落到 App（缺省 8790）。
-func (a *App) gatewayPort() {
-	a.draftPort = float64(a.cfg.GatewayPort)
-	if a.draftPort <= 0 {
-		a.draftPort = float64(config.DefaultGatewayPort)
-	}
 }
 
 // pickDefaults 让首屏就有一个选中项,避免详情区一上来就是空状态。
@@ -291,6 +291,9 @@ func (a *App) syncGroups() {
 //
 // 走 goroutine:扫描可能读很多文件,不能阻塞 View。结果经 RunOnMain 回主循环,
 // 再 Invalidate 重绘 —— 这是本项目"异步结果回传"的统一做法。
+//
+// 扫出的问题(坏 JSON、被跳过的条目)在这里落到 lastErr 与设置页:不声不响地
+// 少几项,用户只会以为配置没生效。
 func (a *App) reload() {
 	if a.scanning {
 		return
@@ -298,20 +301,17 @@ func (a *App) reload() {
 	a.scanning = true
 	cfg := a.cfg
 	go func() {
-		servers, skills, err := scanAll(cfg)
+		res := scan.Run(cfg)
 		mygo.RunOnMain(func() {
 			a.scanning = false
-			if err != nil {
-				a.lastErr = err.Error()
-			} else {
-				a.servers = servers
-				a.skills = skills
-				a.mergeLibrary()
-				// 选中项可能已不存在,重挑一次。
-				a.selectedMCP = keepOrPick(a.selectedMCP, mcpIDs(a.servers))
-				a.selectedSk = keepOrPick(a.selectedSk, skillIDs(a.skills))
-				a.pickDefaults()
-			}
+			a.servers, a.skills = res.Servers, res.Skills
+			a.scanProblems = res.Problems
+			a.mergeLibrary()
+			// 选中项可能已不存在,重挑一次。
+			a.selectedMCP = keepOrPick(a.selectedMCP, mcpIDs(a.servers))
+			a.selectedSk = keepOrPick(a.selectedSk, skillIDs(a.skills))
+			a.pickDefaults()
+			a.lastErr = summarizeScanProblems(res)
 			a.invalidate()
 		})
 	}()
@@ -562,6 +562,19 @@ func (a *App) refreshLibrary() {
 
 // ---- MCP 联调 --------------------------------------------------------------
 
+// probeFunc 是探测函数的签名(deps.ProbeFn 与 probe.Probe 同形)。
+type probeFunc func(ctx context.Context, srv model.MCPServer, timeout time.Duration) (probe.ProbeResult, error)
+
+// probeFn 返回探测实现。与 MCP 工具共用同一个注入点(deps.ProbeFn):
+// 单测里换成替身就不必真的起子进程,详情页与「添加 MCP」表单走的也都是它。
+// 只在主循环里调用。
+func (a *App) probeFn() probeFunc {
+	if a.deps.ProbeFn != nil {
+		return a.deps.ProbeFn
+	}
+	return probe.Probe
+}
+
 // probeSelected 连接当前选中的 MCP 并列出工具。
 func (a *App) probeSelected() {
 	s, ok := a.findMCP(a.selectedMCP)
@@ -570,11 +583,7 @@ func (a *App) probeSelected() {
 		return
 	}
 	timeout := time.Duration(a.cfg.ProbeTimeoutSec) * time.Second
-	// 与 MCP 工具共用同一注入点:UI 里也可以换成替身,从而不必真的起子进程。
-	probeFn := a.deps.ProbeFn
-	if probeFn == nil {
-		probeFn = probe.Probe
-	}
+	probeFn := a.probeFn()
 	runAsync(a, "探测 "+s.ID, func() (probe.ProbeResult, error) {
 		return probeFn(context.Background(), s, timeout)
 	}, func(res probe.ProbeResult, err error) {
@@ -844,11 +853,16 @@ func (a *App) ensureDraft() {
 		return
 	}
 	a.draft = cloneConfig(a.cfg)
+	a.syncDraftNumbers()
+	a.draftReady = true
+}
+
+// syncDraftNumbers 把生效配置里的四个数值写到设置页的输入框(它们绑在 float64 上)。
+func (a *App) syncDraftNumbers() {
 	a.draftProbe = float64(a.cfg.ProbeTimeoutSec)
 	a.draftCall = float64(a.cfg.CallTimeoutSec)
 	a.draftDepth = float64(a.cfg.MaxScanDepth)
 	a.draftPort = float64(a.cfg.GatewayPort)
-	a.draftReady = true
 }
 
 // cloneConfig 深拷贝三个路径切片。
@@ -878,6 +892,9 @@ func (a *App) saveSettings() {
 	}
 	a.cfg = cloneConfig(a.draft)
 	a.cfg.Normalize()
+	// 保存后把输入框拉回生效值:框里若是被 Normalize 修正过的数(如 0 → 20),
+	// 不回写的话看起来像"存进去了 0",页头却又不显示"未保存"。
+	a.syncDraftNumbers()
 	a.succeed("配置已保存到 " + config.Path(a.dataDir))
 	if a.cfg.GatewayPort != oldPort {
 		a.restartGateway()

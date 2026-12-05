@@ -72,6 +72,8 @@ func (a *App) settingsPage(c *ui.Context, tk *theme.Tokens) {
 						`D:\projects`)
 				})
 
+			a.scanProblemsCard(c, tk)
+
 			a.card(c, tk, lucide.SlidersHorizontal(), "超时与深度",
 				"超时按秒;扫描深度限制 skill 目录递归层数(1 只扫根目录)。", func() {
 					ui.Row(c).Gap(16).Children(func() {
@@ -107,6 +109,25 @@ func (a *App) settingsPage(c *ui.Context, tk *theme.Tokens) {
 		})
 	})
 	area.Grow(1).FillWidth()
+}
+
+// scanProblemsCard 逐条列出上次扫描没能用上的配置(坏 JSON、被跳过的条目、
+// 不是目录……)。只在有问题时出现:这些路径不修,MCP / SKILL 列表就一直缺条目,
+// 而光看列表看不出原因。
+func (a *App) scanProblemsCard(c *ui.Context, tk *theme.Tokens) {
+	problems := activeScanProblems(a.scanProblems)
+	if len(problems) == 0 {
+		return
+	}
+	a.card(c, tk, lucide.CircleAlert(), fmt.Sprintf("扫描问题 · %d 处", len(problems)),
+		"上次扫描时这些配置没能用上,列表因此缺少条目。修好后点标题栏的刷新。", func() {
+			for _, p := range problems {
+				feedback.Alert(c, p.Path, feedback.AlertProps{
+					Type:        feedback.Error,
+					Description: problemDetail(p),
+				})
+			}
+		})
 }
 
 // pathListBody 画一组可增删的路径输入(卡片正文)。

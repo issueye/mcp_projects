@@ -1,61 +1,91 @@
 package app
 
+// 本文件把"按配置全量扫描"的结果落到界面上。扫描逻辑本身在 scan.Run:
+// 管理台与 MCP server 进程共用同一份,这里只负责把出过的问题说给人听。
+
 import (
 	"fmt"
+	"strings"
 
-	"blackbear/internal/config"
-	"blackbear/internal/model"
 	"blackbear/internal/scan"
 )
 
-// scanAll 按配置扫一遍 mcp.json 与 skill 根目录。
+// summarizeScanProblems 把扫描问题压成一句给状态条 / Toast 的话;没有问题返回空串。
 //
-// 刻意不复用 main.go 里的同名逻辑:那里是给 MCP server 进程用的、错误只打 stderr;
-// 这里要给 UI 一个"哪些文件没找到"的完整视图,所以把缺失路径也当成结果返回。
-//
-// 单个文件坏掉不该让整次刷新失败 —— 与 main.go 的处理一致:跳过并汇总。
-func scanAll(cfg config.Config) ([]model.MCPServer, []model.Skill, error) {
-	var servers []model.MCPServer
-	seen := make(map[string]struct{})
-
-	for _, path := range cfg.MCPFiles {
-		list, _, err := scan.ParseMCPFile(path)
-		if err != nil {
-			// 缺失或坏文件:跳过,不中断整次扫描(UI 会在设置页展示缺失清单)。
-			continue
-		}
-		for _, s := range list {
-			key := path + "\x00" + s.ID
-			if _, dup := seen[key]; dup {
-				continue
-			}
-			seen[key] = struct{}{}
-			servers = append(servers, s)
+// SPEC 6.10 要求"不许静默失败":坏掉的 mcp.json、被跳过的条目都得让人看见,
+// 而不是列表悄悄少几项。路径不存在的不算在内——缺省候选里本来就有不存在的,
+// 设置页单独列它们;只有在"什么都没扫到"时才拿它来解释原因。
+func summarizeScanProblems(res scan.Result) string {
+	if len(res.Servers) == 0 && len(res.Skills) == 0 {
+		if missing := missingScanProblems(res.Problems); len(missing) > 0 {
+			return fmt.Sprintf("没有扫描到任何条目;%d 个配置路径不存在(首个: %s)", len(missing), missing[0].Path)
 		}
 	}
 
-	var skills []model.Skill
-	for _, root := range cfg.SkillRoots {
-		list, err := scan.ScanSkillRoot(root, cfg.MaxScanDepth)
-		if err != nil {
-			continue
-		}
-		skills = append(skills, list...)
+	problems := activeScanProblems(res.Problems)
+	if len(problems) == 0 {
+		return ""
 	}
-	for _, root := range cfg.SearchRoots {
-		list, err := scan.ScanSkillRoot(root, cfg.MaxScanDepth)
-		if err != nil {
-			continue
-		}
-		skills = append(skills, list...)
+	parts := make([]string, 0, len(problems))
+	for _, p := range problems {
+		parts = append(parts, clipPath(p.Path, 56)+": "+problemReason(p))
 	}
+	shown, more := parts, ""
+	if len(parts) > 2 {
+		shown, more = parts[:2], fmt.Sprintf(";另有 %d 处,详见设置页", len(parts)-2)
+	}
+	return fmt.Sprintf("扫描时有 %d 处配置没能用上: %s%s", len(parts), strings.Join(shown, "; "), more)
+}
 
-	if len(servers) == 0 && len(skills) == 0 {
-		// 不是错误,只是空:把缺的路径告诉用户,便于他填设置页。
-		missing := config.MissingMCPFiles(cfg)
-		if len(missing) > 0 {
-			return nil, nil, fmt.Errorf("没有扫描到任何条目;%d 个 mcp 文件不存在(首个: %s)", len(missing), missing[0])
+// problemReason 用一句话概括一个扫描问题的原因。
+func problemReason(p scan.Problem) string {
+	if p.Message != "" {
+		return firstLine(p.Message)
+	}
+	lines := make([]string, 0, len(p.Issues))
+	for _, it := range p.Issues {
+		lines = append(lines, it.Message)
+	}
+	return strings.Join(lines, "; ")
+}
+
+// problemDetail 是设置页用的多行说明:路径级原因,或每条被跳过条目的码、原因与提示。
+func problemDetail(p scan.Problem) string {
+	if p.Message != "" {
+		return p.Message
+	}
+	lines := make([]string, 0, len(p.Issues))
+	for _, it := range p.Issues {
+		line := fmt.Sprintf("[%s] %s %s", it.Level, it.Code, it.Message)
+		if it.Hint != "" {
+			line += "\n提示: " + it.Hint
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+// activeScanProblems 返回"配置里有、实际没能用上"的问题(不含路径不存在的)。
+func activeScanProblems(problems []scan.Problem) []scan.Problem {
+	var out []scan.Problem
+	for _, p := range problems {
+		if !p.Missing {
+			out = append(out, p)
 		}
 	}
-	return servers, skills, nil
+	return out
+}
+
+func missingScanProblems(problems []scan.Problem) []scan.Problem {
+	var out []scan.Problem
+	for _, p := range problems {
+		if p.Missing {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func firstLine(s string) string {
+	return strings.SplitN(s, "\n", 2)[0]
 }

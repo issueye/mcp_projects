@@ -222,6 +222,9 @@ func TestDegradedMemberKeepsEndpointRunning(t *testing.T) {
 	if len(st.Members) != 2 || !st.Members[0].Connected || st.Members[1].Connected || st.Members[1].Err == "" {
 		t.Fatalf("成员状态不对: %+v", st.Members)
 	}
+	if st.ErrText != "1/2 个成员未连上" {
+		t.Fatalf("状态应汇总未连上的成员数，实际 %q", st.ErrText)
+	}
 }
 
 func TestUnknownGroupIs404(t *testing.T) {

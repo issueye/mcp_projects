@@ -93,34 +93,39 @@ type CallResult struct {
 	MS         int64  `json:"ms"`
 }
 
-// mcpClient 是探测所需的最小客户端能力集。
+// Client 是探测与网关共用的最小客户端能力集。
 //
 // *mcpclient.Client 天然满足它;测试可注入任意实现(包括进程内客户端),
 // 因此 probe 的核心逻辑无需真实子进程即可覆盖。Start 刻意不在接口内:
-// stdio 客户端自启动,http 客户端由 connector 负责 Start。
-type mcpClient interface {
+// stdio 客户端自启动,http 客户端由 Connector 负责 Start。
+type Client interface {
 	Initialize(ctx context.Context, request mcpgo.InitializeRequest) (*mcpgo.InitializeResult, error)
 	ListTools(ctx context.Context, request mcpgo.ListToolsRequest) (*mcpgo.ListToolsResult, error)
 	CallTool(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error)
 	Close() error
 }
 
-// connector 建立到一个 MCP server 的连接,并可附带 stderr 读取器(stdio 才有)。
-type connector func(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error)
+// Connector 建立到一个 MCP server 的连接,并可附带 stderr 读取器(stdio 才有)。
+type Connector func(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error)
 
 // dial 是当前使用的连接器。测试通过替换它注入进程内客户端。
 // 生产代码不要改写它;替换只在单测里、且必须 defer 恢复。
-var dial connector = defaultDial
+var dial Connector = DefaultDial
 
-// SetDialForTest 仅供同包单测替换连接器,返回一个恢复函数。
-func setDialForTest(c connector) func() {
+// setDialForTest 仅供同包单测替换连接器,返回一个恢复函数。
+func setDialForTest(c Connector) func() {
 	prev := dial
 	dial = c
 	return func() { dial = prev }
 }
 
-// defaultDial 是生产实现:stdio 起子进程,http/sse 走 Streamable HTTP。
-func defaultDial(ctx context.Context, srv model.MCPServer) (mcpClient, io.Reader, error) {
+// DefaultDial 是生产连接器:stdio 起子进程并带出 stderr,http/sse 走 Streamable HTTP。
+//
+// 导出给 gateway 复用:网关成员与"连接并列出工具"必须按同一套规则连接
+// (URL 归一、env 拼装),否则会出现"探测能连上、网关却连不上"的分叉。
+// 返回的 stderr 读取器由调用方负责排空 —— mcp-go 自己不读它,没人读的话
+// 子进程写满管道就会卡死(见 Probe 的 stderrTailer 与 gateway 的 drain)。
+func DefaultDial(ctx context.Context, srv model.MCPServer) (Client, io.Reader, error) {
 	switch transportOf(srv) {
 	case model.TransportStdio:
 		// NewStdioMCPClient 会自动启动子进程(见 mcp-go 文档的 NOTICE)。
@@ -201,6 +206,37 @@ func envKeys(env map[string]string) []string {
 	return keys
 }
 
+// redactMinBytes 是 env 值参与打码的最短字节数。过短的值(true、8080 这类)
+// 出现在日志里通常是普通文本,打码反而会把输出搅乱;真正的 token / 密钥
+// 几乎都远长于它。
+const redactMinBytes = 6
+
+// RedactSecrets 把 text 里出现的 env **值**替换成 ***。
+//
+// 子进程的 stderr 与它返回的错误文本不受本工具控制:server 若把配置连
+// token 一起打印出来,原样回传就等于把密钥送进模型上下文与会话日志。
+// 凡是带出子进程文本的地方(errText / stderrTail / 成员连接错误)都要
+// 先过这一道。值按长度降序替换,避免短值先命中把长值截断。
+func RedactSecrets(text string, env map[string]string) string {
+	if text == "" || len(env) == 0 {
+		return text
+	}
+	values := make([]string, 0, len(env))
+	for _, v := range env {
+		if len(v) >= redactMinBytes {
+			values = append(values, v)
+		}
+	}
+	if len(values) == 0 {
+		return text
+	}
+	sort.Slice(values, func(i, j int) bool { return len(values[i]) > len(values[j]) })
+	for _, v := range values {
+		text = strings.ReplaceAll(text, v, "***")
+	}
+	return text
+}
+
 // transportOf 返回生效的 transport:未写时按 command/url 推断。
 func transportOf(srv model.MCPServer) string {
 	t := strings.TrimSpace(srv.Transport)
@@ -258,7 +294,9 @@ func Probe(ctx context.Context, srv model.MCPServer, timeout time.Duration) (Pro
 	start := time.Now()
 
 	res := ProbeResult{Tools: []ToolInfo{}}
+	// fail 里的文本可能混着子进程自己打印的内容,一律先按 env 值打码。
 	fail := func(code, msg, hint string) (ProbeResult, error) {
+		msg = RedactSecrets(msg, srv.Env)
 		res.OK = false
 		res.MS = time.Since(start).Milliseconds()
 		res.ErrText = msg
@@ -290,7 +328,7 @@ func Probe(ctx context.Context, srv model.MCPServer, timeout time.Duration) (Pro
 		// Close 对 stdio 会杀子进程;对 http 会关连接。失败也要继续往下走。
 		_ = c.Close()
 		if tail != nil {
-			res.StderrTail = tail.stop(stderrDrainWait)
+			res.StderrTail = RedactSecrets(tail.stop(stderrDrainWait), srv.Env)
 		}
 	}
 
@@ -335,6 +373,7 @@ func Call(ctx context.Context, srv model.MCPServer, tool string, args map[string
 
 	res := CallResult{}
 	fail := func(code, msg, hint string) (CallResult, error) {
+		msg = RedactSecrets(msg, srv.Env)
 		res.MS = time.Since(start).Milliseconds()
 		return res, &Error{Code: code, Message: msg, Hint: hint}
 	}

@@ -1,41 +1,45 @@
 // Package gateway 把配置组暴露成一个可直接连的 MCP 端点：/mcp/{组名}。
 //
-// 每条组内成员都用 mcp-go 客户端真实连接（stdio 起子进程、http 建连接），
-// 启动时聚合它的 tools/list，再注册到组自己的 MCPServer；tools/call 转发到
-// 对应成员。一个组 = 一个 MCPServer + 两条传输：
+// 每条组内成员都用 mcp-go 客户端真实连接（stdio 起子进程、http 建连接，
+// 连接规则与 probe 共用同一套），启动时并发取回它们的 tools/list。端点本身
+// 只注册三个元工具（mcp_tool_list / mcp_tool_info / mcp_tool_call），不把
+// 成员的 N×M 个工具铺进 tools/list；调用按 server + tool 转发到对应成员。
+// 一个组 = 一个 MCPServer + 两条传输：
 //
 //	POST/GET /mcp/{id}          Streamable HTTP（带 Mcp-Session-Id 的 GET 用于通知）
 //	GET      /mcp/{id}          SSE 事件流（无会话头的 GET）
 //	POST     /mcp/{id}/message  SSE 上行消息
 //
-// 工具公开名固定为 <成员 id>__<工具名>；冲突会整组成员拒绝（记 degraded）。
-// 失败成员不阻塞其它成员：端点继续服务，状态里带 x/y 已连接。
+// 成员连不上不阻塞端点：其余成员照常服务，状态里带每个成员的连接结果。
+// 端点只服务本机：除了监听 127.0.0.1，入口还校验 Host 头（防 DNS rebinding）。
 package gateway
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"blackbear/internal/config"
 	"blackbear/internal/model"
+	"blackbear/internal/probe"
 
-	mcpclient "github.com/mark3labs/mcp-go/client"
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
 // 稳定错误码（给端点与 UI 用，不要改字面值）。
 const (
-	CodeGroupNotFound    = "gateway.group_not_running"
-	CodeMemberUnreach    = "gateway.member_unreachable"
-	CodeListFailed       = "gateway.list_failed"
-	CodeCallFailed       = "gateway.call_failed"
-	CodeToolNameConflict = "gateway.tool_name_conflict"
+	CodeGroupNotFound = "gateway.group_not_running"
+	CodeMemberUnreach = "gateway.member_unreachable"
+	CodeCallFailed    = "gateway.call_failed"
+	// CodeHostForbidden：请求的 Host 头不是回环地址（见 localHost）。
+	CodeHostForbidden = "gateway.host_forbidden"
 )
 
 // 缺省超时。
@@ -53,6 +57,8 @@ type MemberState struct {
 }
 
 // Status 是一个配置组的端点状态（给 GUI / 状态条用）。
+//
+// ErrText 是端点级的摘要：有成员没连上时说明几个，其余细节看 Members。
 type Status struct {
 	GroupID  string        `json:"groupId"`
 	Name     string        `json:"name"`
@@ -63,25 +69,26 @@ type Status struct {
 	ErrText  string        `json:"errText,omitempty"`
 }
 
-// mcpClient 是网关需要的最小客户端能力集（测试可注入假实现）。
-type mcpClient interface {
-	Initialize(ctx context.Context, request mcpgo.InitializeRequest) (*mcpgo.InitializeResult, error)
-	ListTools(ctx context.Context, request mcpgo.ListToolsRequest) (*mcpgo.ListToolsResult, error)
-	CallTool(ctx context.Context, request mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error)
-	Close() error
-}
+// mcpClient 是网关需要的最小客户端能力集，与 probe 共用同一个接口
+// （测试可注入假实现）。
+type mcpClient = probe.Client
 
 type dialFunc func(ctx context.Context, srv model.MCPServer) (mcpClient, error)
 
 // Manager 持有网关端口与所有组的端点。
 type Manager struct {
-	mu    sync.Mutex
-	port  int
-	addr  string
-	ln    net.Listener
-	srv   *http.Server
-	sets  map[string]*endpoint
-	order []string
+	// mu 保护端点表与监听状态。
+	mu sync.Mutex
+	// applyMu 串行化 Apply。连接成员在 mu 之外进行且可能很慢：两次并发的
+	// 收敛都会认为"这个组没在跑"而各起一份，先起的那份成员连接就泄漏了
+	// （stdio 成员即孤儿进程）。它和 mu 分开，状态查询与端点请求不受影响。
+	applyMu sync.Mutex
+	port    int
+	addr    string
+	ln      net.Listener
+	srv     *http.Server
+	sets    map[string]*endpoint
+	order   []string
 
 	resolve func(id string) (model.MCPServer, bool)
 	dial    dialFunc
@@ -92,7 +99,7 @@ type Manager struct {
 // New 创建网关管理器。resolve 负责把成员 id 解析成 MCP 配置。
 func New(port int, resolve func(id string) (model.MCPServer, bool)) *Manager {
 	if port <= 0 || port > 65535 {
-		port = 8790
+		port = config.DefaultGatewayPort
 	}
 	return &Manager{
 		port:    port,
@@ -105,6 +112,7 @@ func New(port int, resolve func(id string) (model.MCPServer, bool)) *Manager {
 }
 
 // SetTimeouts 调整连接与调用超时（<=0 表示保持缺省）。
+// connect 是"每个成员"的连接超时：成员并发连接，总耗时取最慢的那个。
 func (m *Manager) SetTimeouts(connect, call time.Duration) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -134,7 +142,7 @@ func (m *Manager) Start() error {
 	return nil
 }
 
-// Addr 返回实际监听地址（host:port）。
+// Addr 返回实际监听地址（host:port）；未启动时为空。
 func (m *Manager) Addr() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -151,7 +159,7 @@ func (m *Manager) Stop() error {
 	m.mu.Lock()
 	srv := m.srv
 	ln := m.ln
-	m.srv, m.ln = nil, nil
+	m.srv, m.ln, m.addr = nil, nil, ""
 	m.mu.Unlock()
 
 	for _, e := range m.takeAll() {
@@ -180,24 +188,39 @@ func (m *Manager) takeAll() []*endpoint {
 	return out
 }
 
-// Apply 按最新的组列表收敛端点：未启用的组停掉；启用且成员变化的组重启。
+// Apply 按最新的组列表收敛端点：未启用的组停掉；成员或成员配置变了的组重启。
 // 返回所有组（含未运行）的状态。
 //
-// 起停都在锁外做：连接成员可能耗时（stdio 起进程、HTTP 握手），
-// 不能把状态查询与端点请求堵在锁里。
+// 两次 Apply 串行执行；起停本身都在状态锁之外做（连接成员可能耗时，
+// 不能把状态查询与端点请求堵在锁里）。
 func (m *Manager) Apply(groups []model.Group) []Status {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+
+	// 解析成员配置要读库，放在状态锁外；它既用来连接，也用来判断成员是否变过。
+	cfgs := make(map[string]model.MCPServer)
+	for _, g := range groups {
+		for _, member := range g.Members {
+			key := strings.ToLower(member)
+			if _, done := cfgs[key]; done {
+				continue
+			}
+			if s, ok := m.resolve(member); ok {
+				cfgs[key] = s
+			}
+		}
+	}
+
 	m.mu.Lock()
+	if m.ln == nil {
+		// 没在监听（未 Start 或已 Stop）：什么都不起，只汇报未运行。
+		m.mu.Unlock()
+		return notRunning(groups)
+	}
 	var toStop []*endpoint
 	var toStart []model.Group
 	for _, g := range groups {
 		e, running := m.sets[g.ID]
-		if running && e.disabled {
-			// 上次启动失败：视为未运行，下面会重试。
-			e.close()
-			delete(m.sets, g.ID)
-			m.removeOrder(g.ID)
-			running = false
-		}
 		if !g.Enabled {
 			if running {
 				toStop = append(toStop, e)
@@ -206,7 +229,7 @@ func (m *Manager) Apply(groups []model.Group) []Status {
 			}
 			continue
 		}
-		if running && e.sameMembers(g.Members) {
+		if running && e.upToDate(g.Members, cfgs) {
 			continue
 		}
 		if running {
@@ -233,26 +256,20 @@ func (m *Manager) Apply(groups []model.Group) []Status {
 		e.close()
 	}
 	started := make(map[string]*endpoint, len(toStart))
-	failed := make(map[string]string, len(toStart))
 	for _, g := range toStart {
-		e, err := m.startGroup(g)
-		if err != nil {
-			failed[g.ID] = err.Error()
-			continue
-		}
-		started[g.ID] = e
+		started[g.ID] = m.startGroup(g, cfgs)
 	}
 
 	m.mu.Lock()
 	for id, e := range started {
+		if m.ln == nil {
+			// 连接成员期间网关被 Stop 了：这份端点已经没人服务，直接关掉，
+			// 否则它的成员进程会随管理台一直挂到退出。
+			e.close()
+			continue
+		}
 		m.sets[id] = e
 		m.addOrder(id)
-	}
-	for _, g := range toStart {
-		if msg, bad := failed[g.ID]; bad {
-			m.sets[g.ID] = &endpoint{group: g, startErr: msg, disabled: true}
-			m.addOrder(g.ID)
-		}
 	}
 	out := make([]Status, 0, len(groups))
 	for _, g := range groups {
@@ -263,6 +280,14 @@ func (m *Manager) Apply(groups []model.Group) []Status {
 		}
 	}
 	m.mu.Unlock()
+	return out
+}
+
+func notRunning(groups []model.Group) []Status {
+	out := make([]Status, 0, len(groups))
+	for _, g := range groups {
+		out = append(out, Status{GroupID: g.ID, Name: g.Name, Running: false})
+	}
 	return out
 }
 
@@ -297,8 +322,9 @@ func (m *Manager) Status() []Status {
 	return out
 }
 
-// startGroup 建立组的 MCPServer、聚合成员工具并挂上双传输。
-func (m *Manager) startGroup(g model.Group) (*endpoint, error) {
+// startGroup 建立组的 MCPServer、连上成员并挂上双传输。
+// 它不会失败：成员连不上只记在该成员的状态里，端点照常建出来。
+func (m *Manager) startGroup(g model.Group, cfgs map[string]model.MCPServer) *endpoint {
 	m.mu.Lock()
 	connectTO, callTO := m.connect, m.call
 	m.mu.Unlock()
@@ -307,57 +333,43 @@ func (m *Manager) startGroup(g model.Group) (*endpoint, error) {
 	srv := server.NewMCPServer("black-bear/"+g.ID, "0.2.0", server.WithToolCapabilities(true))
 
 	e := &endpoint{
-		group:   g,
-		base:    base,
-		srv:     srv,
-		states:  make([]MemberState, 0, len(g.Members)),
-		members: make([]memberConn, 0, len(g.Members)),
-		callTO:  callTO,
+		group:  g,
+		base:   base,
+		srv:    srv,
+		states: make([]MemberState, len(g.Members)),
+		prints: make([]string, len(g.Members)),
+		callTO: callTO,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), connectTO*time.Duration(max(1, len(g.Members))))
-	defer cancel()
-
-	for _, member := range g.Members {
-		state := MemberState{ID: member}
-		s, ok := m.resolve(member)
-		if !ok {
-			state.Err = "不在库里（先导入该 MCP）"
-			e.states = append(e.states, state)
-			continue
-		}
-		c, err := m.dial(ctx, s)
-		if err != nil {
-			state.Err = err.Error()
-			e.states = append(e.states, state)
-			continue
-		}
-		if _, err := c.Initialize(ctx, mcpgo.InitializeRequest{Params: mcpgo.InitializeParams{
-			ProtocolVersion: mcpgo.LATEST_PROTOCOL_VERSION,
-			ClientInfo:      mcpgo.Implementation{Name: "black-bear-gateway", Version: "0.2.0"},
-		}}); err != nil {
-			_ = c.Close()
-			state.Err = "初始化失败: " + err.Error()
-			e.states = append(e.states, state)
-			continue
-		}
-		listed, err := c.ListTools(ctx, mcpgo.ListToolsRequest{})
-		if err != nil {
-			_ = c.Close()
-			state.Err = "列出工具失败: " + err.Error()
-			e.states = append(e.states, state)
-			continue
-		}
-
-		// 端点不再逐个暴露成员工具，而是只提供三个元工具；
-		// 这里把成员的工具清单存下来，供 mcp_tool_list / info / call 用。
-		e.members = append(e.members, memberConn{id: member, client: c, tools: listed.Tools})
-		e.toolCount += len(listed.Tools)
-		state.Connected = true
-		state.Tools = len(listed.Tools)
-		e.states = append(e.states, state)
-	}
-
 	e.registerMetaTools()
+
+	// 成员并发连接：总耗时取决于最慢的那个，而不是全部相加。
+	// 每个成员只写自己的下标，不需要额外加锁。
+	conns := make([]*memberConn, len(g.Members))
+	var wg sync.WaitGroup
+	for i, member := range g.Members {
+		wg.Add(1)
+		go func(i int, member string) {
+			defer wg.Done()
+			conns[i], e.states[i] = m.connectMember(member, cfgs, connectTO)
+		}(i, member)
+	}
+	wg.Wait()
+
+	for i, member := range g.Members {
+		e.prints[i] = memberFingerprint(strings.ToLower(member), cfgs)
+		if c := conns[i]; c != nil {
+			e.members = append(e.members, *c) // 保持组内顺序，mcp_tool_list 的输出才稳定
+			e.toolCount += len(c.tools)
+		}
+	}
+	switch failed := len(g.Members) - len(e.members); {
+	case failed == 0:
+	case failed == len(g.Members):
+		e.errText = fmt.Sprintf("全部 %d 个成员都未连上", failed)
+	default:
+		e.errText = fmt.Sprintf("%d/%d 个成员未连上", failed, len(g.Members))
+	}
+
 	e.streamable = server.NewStreamableHTTPServer(srv, server.WithEndpointPath(base))
 	e.sse = server.NewSSEServer(srv,
 		server.WithStaticBasePath(base),
@@ -365,7 +377,67 @@ func (m *Manager) startGroup(g model.Group) (*endpoint, error) {
 		server.WithMessageEndpoint("/message"),
 		server.WithUseFullURLForMessageEndpoint(false),
 	)
-	return e, nil
+	return e
+}
+
+// connectMember 连接一个成员并取回它的工具清单；连不上时返回 nil 与带原因的状态。
+func (m *Manager) connectMember(member string, cfgs map[string]model.MCPServer, timeout time.Duration) (*memberConn, MemberState) {
+	state := MemberState{ID: member}
+	s, ok := cfgs[strings.ToLower(member)]
+	if !ok {
+		state.Err = "不在库里（先导入该 MCP）"
+		return nil, state
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	// 成员的错误文本可能带着它自己打印的 env 值，回传前打码。
+	c, err := m.dial(ctx, s)
+	if err != nil {
+		state.Err = probe.RedactSecrets(err.Error(), s.Env)
+		return nil, state
+	}
+	if c == nil {
+		state.Err = "连接器没有返回客户端"
+		return nil, state
+	}
+	fail := func(format string, args ...any) (*memberConn, MemberState) {
+		_ = c.Close()
+		state.Err = probe.RedactSecrets(fmt.Sprintf(format, args...), s.Env)
+		return nil, state
+	}
+
+	if _, err := c.Initialize(ctx, mcpgo.InitializeRequest{Params: mcpgo.InitializeParams{
+		ProtocolVersion: mcpgo.LATEST_PROTOCOL_VERSION,
+		ClientInfo:      mcpgo.Implementation{Name: "black-bear-gateway", Version: "0.2.0"},
+	}}); err != nil {
+		return fail("初始化失败: %v", err)
+	}
+	listed, err := c.ListTools(ctx, mcpgo.ListToolsRequest{})
+	if err != nil {
+		return fail("列出工具失败: %v", err)
+	}
+
+	state.Connected = true
+	state.Tools = len(listed.Tools)
+	return &memberConn{id: member, client: c, tools: listed.Tools}, state
+}
+
+// memberFingerprint 把成员配置压成可比对的字符串；不在库里的成员是空串。
+//
+// 同 id 改了 command / url / env 时指纹会变，Apply 据此重建端点；
+// 只比成员 id 的话，端点会一直用旧连接，改了配置也不生效。
+func memberFingerprint(key string, cfgs map[string]model.MCPServer) string {
+	srv, ok := cfgs[key]
+	if !ok {
+		return ""
+	}
+	raw, err := json.Marshal(srv) // 运行时字段带 json:"-"，Env 的键会被排序，结果稳定
+	if err != nil {
+		return fmt.Sprintf("unmarshalable-%d", time.Now().UnixNano()) // 实际不会发生；真发生就当作"变了"
+	}
+	return string(raw)
 }
 
 // memberConn 是一个连上的成员：客户端 + 它的工具清单（元工具查询用）。
@@ -387,18 +459,20 @@ type endpoint struct {
 	states    []MemberState
 	members   []memberConn
 	toolCount int
+	// prints 是启动时各成员的配置指纹（与 group.Members 同序）。
+	prints  []string
+	errText string
 
-	callTO   time.Duration
-	startErr string
-	disabled bool
+	callTO time.Duration
 }
 
-func (e *endpoint) sameMembers(members []string) bool {
-	if len(members) != len(e.group.Members) {
+// upToDate 报告端点是否仍然对应这批成员（同样的成员、同样的配置）。
+func (e *endpoint) upToDate(members []string, cfgs map[string]model.MCPServer) bool {
+	if len(members) != len(e.prints) {
 		return false
 	}
-	for i := range members {
-		if !strings.EqualFold(members[i], e.group.Members[i]) {
+	for i, member := range members {
+		if e.prints[i] != memberFingerprint(strings.ToLower(member), cfgs) {
 			return false
 		}
 	}
@@ -409,19 +483,20 @@ func (e *endpoint) close() {
 	for _, m := range e.members {
 		_ = m.client.Close()
 	}
-	e.members = nil
+	// 刻意不清空 e.members：端点可能还有在途请求在读它，置 nil 会和它们竞争；
+	// 客户端关闭后，后续调用自然会返回错误。
 }
 
 func (e *endpoint) status() Status {
-	st := Status{GroupID: e.group.ID, Name: e.group.Name, Running: !e.disabled, Tools: e.toolCount, Members: append([]MemberState(nil), e.states...)}
-	if e.disabled {
-		st.ErrText = e.startErr
+	return Status{
+		GroupID: e.group.ID, Name: e.group.Name, Running: true,
+		Tools: e.toolCount, Members: append([]MemberState(nil), e.states...),
+		ErrText: e.errText,
 	}
-	return st
 }
 
 // 网关对 agent 只暴露这三个元工具：先列、再看、最后调。
-// 成员工具不再逐个注册到端点，避免 N 个 server × M 个工具撑爆 tools/list。
+// 成员工具不逐个注册到端点，避免 N 个 server × M 个工具撑爆 tools/list。
 const (
 	ToolListName = "mcp_tool_list"
 	ToolInfoName = "mcp_tool_info"
@@ -471,13 +546,13 @@ type toolEntry struct {
 }
 
 func (e *endpoint) handleToolList(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-	server := strings.TrimSpace(req.GetString("server", ""))
+	serverID := strings.TrimSpace(req.GetString("server", ""))
 	query := strings.ToLower(strings.TrimSpace(req.GetString("query", "")))
 
 	entries := make([]toolEntry, 0, e.toolCount)
 	for i := range e.members {
 		m := &e.members[i]
-		if server != "" && !strings.EqualFold(server, m.id) {
+		if serverID != "" && !strings.EqualFold(serverID, m.id) {
 			continue
 		}
 		for _, t := range m.tools {
@@ -497,7 +572,7 @@ func (e *endpoint) handleToolList(_ context.Context, req mcpgo.CallToolRequest) 
 }
 
 func (e *endpoint) handleToolInfo(_ context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-	server, err := req.RequireString("server")
+	serverID, err := req.RequireString("server")
 	if err != nil {
 		return mcpgo.NewToolResultError("缺参数 server"), nil
 	}
@@ -506,13 +581,13 @@ func (e *endpoint) handleToolInfo(_ context.Context, req mcpgo.CallToolRequest) 
 		return mcpgo.NewToolResultError("缺参数 tool"), nil
 	}
 
-	member, ok := e.findMember(server)
+	member, ok := e.findMember(serverID)
 	if !ok {
-		return mcpgo.NewToolResultError(fmt.Sprintf("%s: 没有成员 %q（先用 mcp_tool_list 看可用成员）", CodeMemberUnreach, server)), nil
+		return mcpgo.NewToolResultError(fmt.Sprintf("%s: 没有成员 %q（先用 mcp_tool_list 看可用成员）", CodeMemberUnreach, serverID)), nil
 	}
 	t, ok := findTool(member, tool)
 	if !ok {
-		return mcpgo.NewToolResultError(fmt.Sprintf("成员 %q 没有工具 %q（先用 mcp_tool_list 查）", server, tool)), nil
+		return mcpgo.NewToolResultError(fmt.Sprintf("成员 %q 没有工具 %q（先用 mcp_tool_list 查）", serverID, tool)), nil
 	}
 
 	schema := json.RawMessage(t.RawInputSchema)
@@ -535,7 +610,7 @@ func (e *endpoint) handleToolInfo(_ context.Context, req mcpgo.CallToolRequest) 
 }
 
 func (e *endpoint) handleToolCall(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
-	server, err := req.RequireString("server")
+	serverID, err := req.RequireString("server")
 	if err != nil {
 		return mcpgo.NewToolResultError("缺参数 server"), nil
 	}
@@ -543,12 +618,15 @@ func (e *endpoint) handleToolCall(ctx context.Context, req mcpgo.CallToolRequest
 	if err != nil {
 		return mcpgo.NewToolResultError("缺参数 tool"), nil
 	}
-	member, ok := e.findMember(server)
+	member, ok := e.findMember(serverID)
 	if !ok {
-		return mcpgo.NewToolResultError(fmt.Sprintf("%s: 没有成员 %q", CodeMemberUnreach, server)), nil
+		return mcpgo.NewToolResultError(fmt.Sprintf("%s: 没有成员 %q", CodeMemberUnreach, serverID)), nil
 	}
-	if _, ok := findTool(member, tool); !ok {
-		return mcpgo.NewToolResultError(fmt.Sprintf("成员 %q 没有工具 %q", server, tool)), nil
+	// 工具名匹配不分大小写，但转发必须用成员自己报的规范名：
+	// 成员通常是区分大小写的，把调用方写的 "Search" 原样传过去只会换来一句 unknown tool。
+	t, ok := findTool(member, tool)
+	if !ok {
+		return mcpgo.NewToolResultError(fmt.Sprintf("成员 %q 没有工具 %q", serverID, tool)), nil
 	}
 
 	args := map[string]any{}
@@ -563,10 +641,10 @@ func (e *endpoint) handleToolCall(ctx context.Context, req mcpgo.CallToolRequest
 	ctx, cancel := context.WithTimeout(ctx, e.callTO)
 	defer cancel()
 	res, err := member.client.CallTool(ctx, mcpgo.CallToolRequest{Params: mcpgo.CallToolParams{
-		Name: tool, Arguments: args,
+		Name: t.Name, Arguments: args,
 	}})
 	if err != nil {
-		return mcpgo.NewToolResultError(fmt.Sprintf("%s: %s 调用 %s 失败: %v", CodeCallFailed, server, tool, err)), nil
+		return mcpgo.NewToolResultError(fmt.Sprintf("%s: %s 调用 %s 失败: %v", CodeCallFailed, member.id, t.Name, err)), nil
 	}
 	return res, nil
 }
@@ -608,8 +686,13 @@ func (e *endpoint) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// serveHTTP 是网关的总入口：解析 /mcp/{组}/... 并分派。
+// serveHTTP 是网关的总入口：校验 Host、解析 /mcp/{组}/... 并分派。
 func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	if !localHost(r.Host) {
+		writeJSONError(w, http.StatusForbidden, CodeHostForbidden, "只接受发往本机的请求（Host 须为 127.0.0.1 或 localhost）")
+		return
+	}
+
 	path := strings.TrimPrefix(r.URL.Path, "/mcp/")
 	if path == r.URL.Path || path == "" {
 		writeJSONError(w, http.StatusNotFound, "not_found", "路径应为 /mcp/{组名}")
@@ -627,11 +710,26 @@ func (m *Manager) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	e := m.sets[id]
 	m.mu.Unlock()
-	if e == nil || e.disabled {
+	if e == nil {
 		writeJSONError(w, http.StatusNotFound, CodeGroupNotFound, "该配置组端点未运行")
 		return
 	}
 	e.serveHTTP(w, r)
+}
+
+// localHost 报告 Host 头是否指向本机。
+//
+// 网关只监听 127.0.0.1，本意是"只有本机能用"。但浏览器里的页面可以借 DNS
+// rebinding 把自己的域名解析到 127.0.0.1：请求对它来说成了同源，能直接 POST
+// 到这里经 mcp_tool_call 调用成员工具。这种请求的 Host 头是攻击者的域名而
+// 不是回环地址，在入口拦掉即可。mcp-go v0.52.0 自身不做这项校验。
+func localHost(host string) bool {
+	h := host
+	if p, _, err := net.SplitHostPort(host); err == nil {
+		h = p
+	}
+	h = strings.Trim(strings.ToLower(h), "[]")
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func writeJSONError(w http.ResponseWriter, code int, errCode, msg string) {
@@ -644,87 +742,19 @@ func writeJSONError(w http.ResponseWriter, code int, errCode, msg string) {
 	})
 }
 
-// defaultDial 是生产连接器：stdio 起子进程；其余走 Streamable HTTP 客户端。
+// defaultDial 是生产连接器：复用 probe 的连接规则，并排空 stdio 成员的 stderr。
+//
+// 网关的成员连接是长驻的（探测用完即关，这里不是）。mcp-go 只建了 stderr
+// 管道、自己并不读；没人读的话，成员往 stderr 写满管道缓冲（Windows 上只有
+// 几 KB）之后就会卡在写日志上，表现为"端点还在、工具却再也不返回"。所以这里
+// 起一个 goroutine 持续丢弃 stderr，客户端 Close 关掉管道后它随之退出。
 func defaultDial(ctx context.Context, srv model.MCPServer) (mcpClient, error) {
-	switch transportOf(srv) {
-	case model.TransportStdio:
-		c, err := mcpclient.NewStdioMCPClient(srv.Command, envSlice(srv.Env), srv.Args...)
-		if err != nil {
-			return nil, fmt.Errorf("%s: 启动子进程失败(command=%s): %v", CodeMemberUnreach, srv.Command, err)
-		}
-		return c, nil
-	default:
-		url, err := normalizeURL(srv.URL)
-		if err != nil {
-			return nil, err
-		}
-		c, err := mcpclient.NewStreamableHttpClient(url)
-		if err != nil {
-			return nil, fmt.Errorf("%s: 创建 HTTP 客户端失败(url=%s): %v", CodeMemberUnreach, url, err)
-		}
-		if err := c.Start(ctx); err != nil {
-			_ = c.Close()
-			return nil, fmt.Errorf("%s: 连接 %s 失败: %v", CodeMemberUnreach, url, err)
-		}
-		return c, nil
+	c, stderr, err := probe.DefaultDial(ctx, srv)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", CodeMemberUnreach, err)
 	}
-}
-
-func transportOf(srv model.MCPServer) string {
-	t := strings.TrimSpace(srv.Transport)
-	if t != "" {
-		return t
+	if stderr != nil {
+		go func() { _, _ = io.Copy(io.Discard, stderr) }()
 	}
-	if strings.TrimSpace(srv.URL) != "" {
-		return model.TransportHTTP
-	}
-	return model.TransportStdio
-}
-
-func normalizeURL(raw string) (string, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return "", fmt.Errorf("%s: URL 为空", CodeMemberUnreach)
-	}
-	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
-		return "", fmt.Errorf("%s: URL 必须以 http:// 或 https:// 开头: %s", CodeMemberUnreach, raw)
-	}
-	if i := strings.IndexAny(raw, "?#"); i >= 0 {
-		raw = raw[:i]
-	}
-	if !strings.Contains(raw, "://127.0.0.1") && !strings.Contains(raw, "://localhost") && !strings.Contains(raw, "://[") {
-		// 不拒绝外网，但保持可读错误；这里只做长度保护。
-		if len(raw) > 2048 {
-			return "", fmt.Errorf("%s: URL 过长", CodeMemberUnreach)
-		}
-	}
-	if !strings.HasSuffix(strings.TrimRight(raw, "/"), "/mcp") {
-		raw = strings.TrimRight(raw, "/") + "/mcp"
-	}
-	return raw, nil
-}
-
-func envSlice(env map[string]string) []string {
-	if len(env) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	// 固定顺序，便于复现。
-	sortStrings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		out = append(out, k+"="+env[k])
-	}
-	return out
-}
-
-func sortStrings(v []string) {
-	for i := 1; i < len(v); i++ {
-		for j := i; j > 0 && v[j] < v[j-1]; j-- {
-			v[j], v[j-1] = v[j-1], v[j]
-		}
-	}
+	return c, nil
 }

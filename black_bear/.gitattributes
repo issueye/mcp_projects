@@ -1,0 +1,4 @@
+# Go 源码固定 LF。gofmt 会把 CRLF 报成"未格式化"，而 core.autocrlf=true 会在
+# 每次 checkout 时把工作区写回 CRLF，让 SPEC 8.1 的 `gofmt -l .` 验收反复失效。
+# 索引里本来就是 LF，所以这条属性不产生任何内容变更。其它文件类型仍交给 autocrlf。
+*.go text eol=lf
