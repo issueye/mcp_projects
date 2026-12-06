@@ -39,8 +39,8 @@ stdio MCP server，两处共用同一套数据目录、同一个自建库、同�
 |---|---|
 | `config.json` | 扫描配置（见下） |
 | `library.json` | 自建库：MCP 条目 + SKILL 元信息 |
-| `skills/<id>/SKILL.md` | 导入到库的 SKILL 全文 |
-| `library.json.bak-<时间戳>`、`skills/<id>/SKILL.md.bak-<时间戳>` | 每次写库/导出前的备份；同一秒内连写会追加序号（`.bak-<时间戳>-2`），不覆盖前一份 |
+| `skills/<id>/` | 导入到库的**整个技能目录**：SKILL.md + `references/`、`scripts/`、`assets/`、`templates/` 等附件按相对路径保留 |
+| `library.json.bak-<时间戳>`、`skills/<任意层级>/*.bak-<时间戳>` | 每次写库/导入/导出前的备份；同一秒内连写会追加序号（`.bak-<时间戳>-2`），不覆盖前一份 |
 
 `config.json` 字段：
 
@@ -140,10 +140,13 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
   - **调用工具**：Modal 选工具 + 看工具说明/schema + 填 JSON 参数 → **二次确认** →
     结果显示在详情底部；
   - **导入到库**：把该条目的来源文件按 id 合并进库。
-- **SKILL**：列表带 issue 计数，页头有「全部 / 仅有 issue」筛选；详情显示 name / description /
-  路径 / 大小 / 修改时间 / 根目录 / issue 列表，可**重新校验**、**导入到库**。
+- **SKILL**：列表带 issue 计数，页头有「全部 / 仅有 issue」筛选与「导入技能」（原生目录选择框，
+  选一个技能目录递归导入自建库）；详情显示 name / description / 路径 / 大小 / 修改时间 /
+  根目录 / issue 列表，可**查看文件**（左侧技能目录、右侧原文；Markdown 可切预览/源码）、
+  **重新校验**、**导入到库**。
 - **库**：三块统计卡（MCP / SKILL / 备份），「导入」「导出」「备份」各是一张卡片；
-  导入 mcp.json、导入 skill 目录、导出整库为 mcp.json、导出单个 SKILL，备份清单显示最新 12 条。
+  导入 mcp.json、导入 skill 目录（整目录复制，含附件）、导出整库为 mcp.json、导出整个
+  SKILL 目录（含附件），备份清单显示最新 12 条。
 - **配置组**：把库里的 MCP 编成具名集合（groups 存在 `library.json`），每个组以
   `/mcp/{组名}` 暴露成一个可直连的 MCP 端点；详情显示端点 URL、SSE / Streamable HTTP
   标签、成员连接状态，可启动/停止端点、导出该组为 mcp.json。

@@ -11,6 +11,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"path/filepath"
@@ -77,6 +78,23 @@ type App struct {
 	navExpanded bool
 	detailWidth float32
 	detailOpen  bool
+
+	// SKILL 文件浏览弹层：左侧技能目录，右侧选中文件内容。
+	// 目录只在打开时扫一次，文件内容只在切换文件时读，避免每帧读盘。
+	skillViewOpen      bool
+	skillViewTitle     string
+	skillViewDir       string
+	skillViewFiles     []skillFileEntry
+	skillViewExpanded  map[string]bool
+	skillViewSel       string
+	skillViewText      string
+	skillViewPreview   string
+	skillViewErr       string
+	skillViewBinary    bool
+	skillViewTruncated bool
+	skillViewSize      int64
+	// skillViewMode 只对 Markdown 有意义：0 视图（渲染），1 源码。
+	skillViewMode int
 
 	// 同步状态
 	scanning bool
@@ -751,6 +769,14 @@ func (a *App) afterImport(kind, path string, res store.ImportResult, err error) 
 	a.selectedMCP = keepOrPick(a.selectedMCP, mcpIDs(a.servers))
 	a.selectedSk = keepOrPick(a.selectedSk, skillIDs(a.skills))
 	a.pickDefaults()
+	if res.Added == 0 && res.Updated == 0 {
+		msg := fmt.Sprintf("%s 里没有找到可导入的 %s", path, kind)
+		if len(res.Issues) > 0 {
+			msg += fmt.Sprintf(",附带 %d 条 issue", len(res.Issues))
+		}
+		a.succeed(msg)
+		return
+	}
 	msg := fmt.Sprintf("已导入 %s %s:新增 %d,更新 %d", kind, path, res.Added, res.Updated)
 	if len(res.Issues) > 0 {
 		msg += fmt.Sprintf(",附带 %d 条 issue", len(res.Issues))
@@ -783,6 +809,47 @@ func (a *App) importSkillDir(path string) {
 		return a.deps.Store.ImportSkillsFromDir(path)
 	}, func(res store.ImportResult, err error) {
 		a.afterImport("SKILL", path, res, err)
+	})
+}
+
+// errSkillPickCanceled 只用于把"用户取消目录选择"与真正的失败区分开。
+var errSkillPickCanceled = errors.New("skill directory pick canceled")
+
+// pickSkillDir 让用户选一个技能目录并导入自建库。
+//
+// 原生目录选择框是阻塞调用,必须放在 runAsync 的 goroutine 里;选完直接在同一
+// goroutine 里导入,避免"先选目录、再另起一个 busy 阶段"的双重状态。
+func (a *App) pickSkillDir() {
+	if a.deps.Store == nil {
+		a.fail(errors.New("自建库没有打开,无法导入"))
+		return
+	}
+	defaultPath := strings.TrimSpace(a.libSkillDir)
+	var dir string
+	runAsync(a, "选择 SKILL 目录", func() (store.ImportResult, error) {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent:      a.win,
+			Title:       "选择技能目录",
+			ButtonLabel: "导入",
+			DefaultPath: defaultPath,
+			Directory:   true,
+		})
+		if err != nil {
+			return store.ImportResult{}, err
+		}
+		if len(paths) == 0 {
+			return store.ImportResult{}, errSkillPickCanceled
+		}
+		dir = paths[0]
+		return a.deps.Store.ImportSkillsFromDir(dir)
+	}, func(res store.ImportResult, err error) {
+		if errors.Is(err, errSkillPickCanceled) {
+			return // 取消不是失败,不弹错误
+		}
+		if dir != "" {
+			a.libSkillDir = dir // 库页的导入框也记住上次选的目录
+		}
+		a.afterImport("SKILL", dir, res, err)
 	})
 }
 

@@ -123,6 +123,20 @@ func TestImportSkillsFromDir(t *testing.T) {
 	writeSampleSkill(t, src, "pdf-tools", "pdf-tools", "处理 PDF")
 	writeSampleSkill(t, src, "git-hygiene", "git-hygiene", "提交规范")
 
+	// 技能目录带附件：references / scripts / assets / templates。
+	assets := map[string]string{
+		"references/guide.md": "参考资料",
+		"scripts/split.ps1":   "Write-Host split",
+		"assets/logo.txt":     "logo-bytes",
+		"templates/page.html": "<html>page</html>",
+	}
+	for rel, content := range assets {
+		writeFile(t, filepath.Join(src, "pdf-tools", filepath.FromSlash(rel)), content)
+	}
+	// .git 与 node_modules 不该被复制进库。
+	writeFile(t, filepath.Join(src, "pdf-tools", ".git", "config"), "git")
+	writeFile(t, filepath.Join(src, "pdf-tools", "node_modules", "x", "index.js"), "js")
+
 	res, err := s.ImportSkillsFromDir(src)
 	if err != nil {
 		t.Fatalf("导入 skill 目录失败: %v", err)
@@ -148,9 +162,28 @@ func TestImportSkillsFromDir(t *testing.T) {
 		t.Fatalf("库内正文不对: %q", body)
 	}
 
+	// 整个技能目录都进库，不只 SKILL.md。
+	libSkillDir := filepath.Join(s.Dir(), SkillsDirName, "pdf-tools")
+	for rel, want := range assets {
+		path := filepath.Join(libSkillDir, filepath.FromSlash(rel))
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("库内缺少附件 %s: %v", rel, err)
+		}
+		if string(raw) != want {
+			t.Fatalf("库内附件 %s 内容不对: %q", rel, raw)
+		}
+	}
+	for _, rel := range []string{".git/config", "node_modules/x/index.js"} {
+		if _, err := os.Stat(filepath.Join(libSkillDir, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Fatalf("%s 不该被复制进库", rel)
+		}
+	}
+
 	// 在源目录改内容后再导入 → 算更新,且库内正文跟着变。
 	updated := filepath.Join(src, "pdf-tools", "SKILL.md")
 	writeFile(t, updated, "---\nname: pdf-tools\ndescription: 处理 PDF(新)\n---\n"+"新正文"+strings.Repeat("内容。", 20)+"\n")
+	writeFile(t, filepath.Join(src, "pdf-tools", "references", "guide.md"), "参考资料(新)")
 
 	res, err = s.ImportSkillsFromDir(src)
 	if err != nil {
@@ -166,6 +199,13 @@ func TestImportSkillsFromDir(t *testing.T) {
 	}
 	if !strings.Contains(body, "新正文") {
 		t.Fatalf("库内正文未更新: %q", body)
+	}
+	newRaw, err := os.ReadFile(filepath.Join(libSkillDir, "references", "guide.md"))
+	if err != nil {
+		t.Fatalf("读更新后的附件失败: %v", err)
+	}
+	if string(newRaw) != "参考资料(新)" {
+		t.Fatalf("附件未随二次导入更新: %q", newRaw)
 	}
 }
 
@@ -248,6 +288,8 @@ func TestExportSkill(t *testing.T) {
 	s := newStore(t)
 	src := t.TempDir()
 	writeSampleSkill(t, src, "pdf-tools", "pdf-tools", "处理 PDF")
+	writeFile(t, filepath.Join(src, "pdf-tools", "references", "guide.md"), "参考资料")
+	writeFile(t, filepath.Join(src, "pdf-tools", "scripts", "split.ps1"), "Write-Host split")
 	if _, err := s.ImportSkillsFromDir(src); err != nil {
 		t.Fatalf("导入失败: %v", err)
 	}
@@ -268,6 +310,19 @@ func TestExportSkill(t *testing.T) {
 	}
 	if !strings.Contains(string(raw), "description: 处理 PDF") {
 		t.Fatalf("导出内容不对: %s", raw)
+	}
+	for rel, want := range map[string]string{
+		"references/guide.md": "参考资料",
+		"scripts/split.ps1":   "Write-Host split",
+	} {
+		path := filepath.Join(destRoot, "pdf-tools", filepath.FromSlash(rel))
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("导出后缺少附件 %s: %v", rel, err)
+		}
+		if string(raw) != want {
+			t.Fatalf("导出附件 %s 内容不对: %q", rel, raw)
+		}
 	}
 
 	// 导出不存在的 id 应报错而非静默。
@@ -491,13 +546,15 @@ func TestBackupsIncludesSkillCopies(t *testing.T) {
 
 	writeFile(t, filepath.Join(s.Dir(), "library.json.bak-20260101-000000"), "{}")
 	writeFile(t, filepath.Join(s.Dir(), "skills", "pdf-tools", "SKILL.md.bak-20260101-000001"), "x")
+	// 附件在子目录里，嵌套备份也要被数到。
+	writeFile(t, filepath.Join(s.Dir(), "skills", "pdf-tools", "references", "guide.md.bak-20260101-000002"), "y")
 
 	backups, err := s.Backups()
 	if err != nil {
 		t.Fatalf("Backups: %v", err)
 	}
-	if len(backups) != 2 {
-		t.Fatalf("应有 2 条备份(库 + skill),实际 %d: %+v", len(backups), backups)
+	if len(backups) != 3 {
+		t.Fatalf("应有 3 条备份(库 + skill + 嵌套附件),实际 %d: %+v", len(backups), backups)
 	}
 	seen := map[string]bool{}
 	for _, b := range backups {
@@ -506,16 +563,22 @@ func TestBackupsIncludesSkillCopies(t *testing.T) {
 			t.Errorf("备份 %s 的大小应 > 0", b.Path)
 		}
 	}
-	if !seen["library.json.bak-20260101-000000"] || !seen["SKILL.md.bak-20260101-000001"] {
-		t.Fatalf("备份清单缺项: %v", seen)
+	for _, name := range []string{
+		"library.json.bak-20260101-000000",
+		"SKILL.md.bak-20260101-000001",
+		"guide.md.bak-20260101-000002",
+	} {
+		if !seen[name] {
+			t.Fatalf("备份清单缺少 %s: %v", name, seen)
+		}
 	}
 
 	st, err := s.Stats()
 	if err != nil {
 		t.Fatalf("Stats: %v", err)
 	}
-	if st.Backups != 2 {
-		t.Fatalf("Stats.Backups 应与 Backups() 一致 = 2,实际 %d", st.Backups)
+	if st.Backups != 3 {
+		t.Fatalf("Stats.Backups 应与 Backups() 一致 = 3,实际 %d", st.Backups)
 	}
 }
 

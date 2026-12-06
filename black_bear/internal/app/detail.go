@@ -158,6 +158,13 @@ func (a *App) skillDetail(c *ui.Context, tk *theme.Tokens) {
 
 			ui.Row(c).Gap(8).Children(func() {
 				busy := a.busy != ""
+				read := action.Button(c, "查看文件", action.ButtonProps{Size: theme.Small})
+				if strings.TrimSpace(s.Path) == "" {
+					read.Disabled(true)
+				}
+				if read.Clicked() {
+					a.openSkillView(s)
+				}
 				imp := action.Button(c, "导入到库", action.ButtonProps{Variant: action.Primary, Size: theme.Small})
 				if busy || s.Path == "" || s.SourceKind == model.SourceKindLibrary {
 					imp.Disabled(true)
@@ -407,7 +414,7 @@ func (a *App) codeBlock(c *ui.Context, tk *theme.Tokens, text string, rows int) 
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	block := layout.Block(c, layout.BlockProps{Variant: layout.BlockFilled}).Padding(8)
+	block := layout.Block(c, layout.BlockProps{Variant: layout.BlockFilled}).Padding(8).FillWidth()
 	block.Children(func() {
 		display.Text(c, text, display.TextProps{FontSize: 11, Code: true, Rows: rows})
 	})

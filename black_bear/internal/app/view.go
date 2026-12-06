@@ -42,6 +42,7 @@ func (a *App) view(c *ui.Context) {
 	a.callDialog(c)
 	a.addDialog(c)
 	a.groupDialog(c)
+	a.skillViewDialog(c)
 	feedback.ToastHost(c, feedback.ToastHostProps{Placement: feedback.ToastBottomRight})
 }
 
@@ -304,19 +305,30 @@ func (a *App) skillPage(c *ui.Context, tk *theme.Tokens) {
 		action.Segmented(c, &a.skillFilter, []string{"全部", "仅有 issue"}, action.SegmentedProps{
 			Variant: action.SegmentedOutlined, Size: theme.Small,
 		})
+		imp := action.Button(c, "导入技能", action.ButtonProps{Variant: action.Primary, Size: theme.Small})
+		if a.busy != "" {
+			imp.Disabled(true)
+		}
+		if imp.Clicked() {
+			a.pickSkillDir()
+		}
 	})
 
 	list := a.filterSkills()
 	if len(list) == 0 {
 		if len(a.skills) == 0 {
 			a.emptyState(c, tk, lucide.BookOpen(), "还没有扫描到 SKILL",
-				"把 skillRoots 配到设置页,或先用「导入 skill 目录」把现有 skill 收进库。", func() {
+				"把 skillRoots 配到设置页,或直接选一个技能目录导入自建库。", func() {
 					ui.Row(c).Gap(8).Children(func() {
+						imp := action.Button(c, "导入技能目录", action.ButtonProps{Variant: action.Primary, Size: theme.Small})
+						if a.busy != "" {
+							imp.Disabled(true)
+						}
+						if imp.Clicked() {
+							a.pickSkillDir()
+						}
 						if action.Button(c, "去设置页", action.ButtonProps{Size: theme.Small}).Clicked() {
 							a.activePage = pageSettings
-						}
-						if action.Button(c, "去库页导入", action.ButtonProps{Variant: action.Primary, Size: theme.Small}).Clicked() {
-							a.activePage = pageLibrary
 						}
 					})
 				})

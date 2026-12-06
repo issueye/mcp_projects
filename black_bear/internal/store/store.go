@@ -1,6 +1,7 @@
 // Package store 维护 black_bear 自建库 library.json,以及 MCP / SKILL 的导入导出。
 //
-// 库文件布局:<data>/library.json + <data>/skills/<id>/SKILL.md。
+// 库文件布局:<data>/library.json + <data>/skills/<id>/（整个技能目录，
+// 入口是 SKILL.md，可能还带 references/scripts/assets/templates）。
 // 所有写操作都是"先备份旧文件 → 原子写新文件",失败可回退。
 package store
 
@@ -41,7 +42,8 @@ type Library struct {
 	UpdatedUnix int64 `json:"updatedUnix,omitempty"`
 }
 
-// LibrarySkill 是库里的 skill 条目:只存元信息 + 相对路径,正文在 <data>/skills/<id>/SKILL.md。
+// LibrarySkill 是库里的 skill 条目:只存元信息 + 相对路径;实体是整个
+// <data>/skills/<id>/ 目录,入口是其中的 SKILL.md。
 type LibrarySkill struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -320,27 +322,20 @@ func (s *Store) ImportSkillsFromDir(dir string) (ImportResult, error) {
 			continue
 		}
 
-		// 复制正文进库。
-		raw, err := os.ReadFile(sk.Path)
-		if err != nil {
+		// 复制整个技能目录（SKILL.md + references/scripts/assets/templates…）进库。
+		// 只复制 SKILL.md 会丢掉技能引用的附件，查看文件时也看不到它们。
+		destDir := filepath.Join(s.dir, SkillsDirName, id)
+		if _, err := s.copySkillTree(filepath.Dir(sk.Path), destDir); err != nil {
 			res.Issues = append(res.Issues, model.Issue{
 				Level:   model.LevelError,
 				Code:    scan.CodeSkillFileReadError,
-				Message: fmt.Sprintf("读取 %s 失败:%v", sk.Path, err),
-				Hint:    "检查文件权限或是否被占用",
+				Message: fmt.Sprintf("复制 %s 的目录失败:%v", sk.Path, err),
+				Hint:    "检查源目录与数据目录的权限、占用与路径是否重叠",
 			})
 			continue
 		}
 
 		relPath := filepath.ToSlash(filepath.Join(SkillsDirName, id, "SKILL.md"))
-		dest := filepath.Join(s.dir, SkillsDirName, id, "SKILL.md")
-		if err := s.backupExisting(dest); err != nil {
-			return res, err
-		}
-		if err := config.WriteFileAtomic(dest, raw); err != nil {
-			return res, fmt.Errorf("store: 写入库内 skill %s 失败: %w", dest, err)
-		}
-
 		entry := LibrarySkill{
 			ID:          id,
 			Name:        sk.Name,
@@ -461,8 +456,8 @@ func (s *Store) ExportMCPFile(path string) (int, error) {
 	return len(servers), nil
 }
 
-// ExportSkill 把库里某个 skill 写到 <destRoot>/<id>/SKILL.md。
-// 目标已存在时先备份。
+// ExportSkill 把库里的整个技能目录写到 <destRoot>/<id>/（含 SKILL.md 与附件）。
+// 目标已存在时逐个文件先备份。
 func (s *Store) ExportSkill(id, destRoot string) (string, error) {
 	lib, err := s.Load()
 	if err != nil {
@@ -480,20 +475,21 @@ func (s *Store) ExportSkill(id, destRoot string) (string, error) {
 		return "", fmt.Errorf("store: 库里没有 id 为 %q 的 skill", id)
 	}
 
-	src := filepath.Join(s.dir, filepath.FromSlash(found.RelPath))
-	raw, err := os.ReadFile(src)
-	if err != nil {
-		return "", fmt.Errorf("store: 读取库内 skill %s 失败(%s): %w", id, src, err)
-	}
+	srcDir := filepath.Join(s.dir, filepath.FromSlash(found.RelPath))
+	srcDir = filepath.Dir(srcDir)
 
 	absRoot, err := absPath(destRoot, "导出目标目录")
 	if err != nil {
 		return "", err
 	}
 
-	dest := filepath.Join(absRoot, found.ID, "SKILL.md")
-	if err := s.writeFileWithBackup(dest, raw); err != nil {
-		return "", err
+	destDir := filepath.Join(absRoot, found.ID)
+	if _, err := s.copySkillTree(srcDir, destDir); err != nil {
+		return "", fmt.Errorf("store: 导出 skill %s 失败: %w", id, err)
+	}
+	dest := filepath.Join(destDir, "SKILL.md")
+	if _, err := os.Stat(dest); err != nil {
+		return "", fmt.Errorf("store: 导出后找不到 %s: %w", dest, err)
 	}
 	return dest, nil
 }
@@ -549,12 +545,27 @@ func (s *Store) Backups() ([]Backup, error) {
 		}
 	}
 
+	// skill 目录可能有嵌套附件，备份文件也会落在子目录里；递归收集。
+	collectTree := func(root string) {
+		_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+			if err != nil || info == nil || info.IsDir() || !isBackupName(info.Name()) {
+				return nil
+			}
+			out = append(out, Backup{
+				Path:         path,
+				Size:         info.Size(),
+				ModifiedUnix: info.ModTime().Unix(),
+			})
+			return nil
+		})
+	}
+
 	collect(s.dir)
 	skillsDir := filepath.Join(s.dir, SkillsDirName)
 	if entries, err := os.ReadDir(skillsDir); err == nil {
 		for _, e := range entries {
 			if e.IsDir() {
-				collect(filepath.Join(skillsDir, e.Name()))
+				collectTree(filepath.Join(skillsDir, e.Name()))
 			}
 		}
 	}
