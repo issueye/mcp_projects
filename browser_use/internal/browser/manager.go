@@ -75,6 +75,10 @@ type Manager struct {
 	onChange func()
 	stop     chan struct{}
 	stopped  sync.Once
+
+	// reveal coordinates the temporary window reveal of a capture (see
+	// revealForCapture): concurrent screenshots share one reveal.
+	reveal revealState
 }
 
 // New creates a manager for a window that shows native UI.

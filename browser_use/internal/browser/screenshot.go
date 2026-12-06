@@ -88,6 +88,13 @@ func (m *Manager) Screenshot(ctx context.Context, tabID, client string, o Screen
 		activated = true
 		time.Sleep(150 * time.Millisecond)
 	}
+	// 隐藏的窗口里 WebView2 不绘制,页面脚本与 CapturePreview 都拿不到东西。
+	// reveal 必须早于 begin():begin 里的 ensureRuntime 与后续 invoke 同样依赖
+	// 页面脚本通道。放在 Activate 之后是因为 mygo 只给当前布局里的 web view 置
+	// shown,目标 tab 得先是活动 tab,探测它的 CapturePage 才有意义。
+	// 窗口本来就可见时这一步是空操作。
+	defer m.revealForCapture(t)()
+
 	t2, done, err := m.begin(ctx, t.ID, client, "screenshot", false)
 	if err != nil {
 		return nil, err
@@ -163,7 +170,7 @@ func (m *Manager) Screenshot(ctx context.Context, tabID, client string, o Screen
 	} else {
 		pngBytes, err = t.View.CapturePage()
 		if err != nil {
-			return nil, &Error{Code: CodeInternal, Message: "capture: " + err.Error(), Hint: "is the window visible?"}
+			return nil, &Error{Code: CodeInternal, Message: "capture: " + err.Error(), Hint: "the page may not have painted yet; retry, or take over and check the window"}
 		}
 	}
 
@@ -438,7 +445,7 @@ func (m *Manager) captureFullPage(ctx context.Context, t *Tab, origScroll map[st
 		}
 		tilePNG, err := t.View.CapturePage()
 		if err != nil {
-			return nil, nil, 0, 0, 0, 0, &Error{Code: CodeInternal, Message: "capture: " + err.Error(), Hint: "is the window visible?"}
+			return nil, nil, 0, 0, 0, 0, &Error{Code: CodeInternal, Message: "capture: " + err.Error(), Hint: "the page may not have painted yet; retry, or take over and check the window"}
 		}
 		img, err := png.Decode(bytes.NewReader(tilePNG))
 		if err != nil {

@@ -320,7 +320,20 @@ The MCP layer is built on [github.com/mark3labs/mcp-go](https://github.com/mark3
 negotiation, `tools/list`, `tools/call`, cancellation and JSON-RPC framing are
 handled by the library.
 
-- `browser-use mcp` serves stdio.
+- `browser-use mcp` serves stdio. The app it starts keeps its **window hidden**
+  (`--hidden`): a stdio MCP client is normally a background agent, so nothing
+  should appear on the user's desktop. The control API, the tabs and the tray
+  icon all work as usual, and the tray's 显示窗口 brings the window back. An
+  app that is already running is reused untouched — its window belongs to
+  whoever started it.
+  - A hidden window does not paint: mygo's Windows backend hides the WebView2
+    controllers with the host window, so `CapturePreview` has no pixels.
+    `screenshot` therefore **reveals the window for the capture and hides it
+    again** — without stealing keyboard focus (`ShowInactive`), and never
+    touching a window that was already visible. Concurrent screenshots share
+    one reveal. The reveal polls `CapturePage` on the target tab (up to 3s)
+    instead of sleeping a fixed time, so a slow machine waits as long as it
+    needs and a fast one returns at once.
 - `browser-use mcp --http --port 8766` serves stateless Streamable HTTP at
   `/mcp` (plus `/healthz`); every request is independent, so no session header
   is needed. Clients that only POST (including ada-go's mcp-client) work as-is;
@@ -408,6 +421,7 @@ tabs, so the agent can take them over normally.
 ```sh
 browser-use --no-restore     # start with one default tab
 browser-use --serve          # background/CLI/MCP: no restore, no save
+browser-use --serve --hidden # same, and the window stays hidden
 ```
 
 Why `--serve` neither restores nor saves: CLI and MCP auto-start the app;
@@ -415,6 +429,11 @@ they must not overwrite the user's window tabs. Cookies and site storage
 persist separately in the agent session, so a restored site usually keeps its
 login. Site-specific screens such as “choose an organization” may still
 appear.
+
+`--hidden` creates the window without showing it. The control API, the tabs
+and the tray icon work as usual; the tray's 显示窗口 shows the window. stdio
+MCP passes it when it has to start the app (see the MCP section). `screenshot`
+reveals such a window for the duration of the capture and hides it again.
 
 ## Proxy
 

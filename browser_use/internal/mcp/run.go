@@ -121,7 +121,8 @@ func removeHTTPRuntime(path, token string) {
 }
 
 func runStdio() int {
-	svc := NewService()
+	// stdio 的调用方是后台 agent：拉起应用时窗口默认隐藏，不在用户桌面上弹窗。
+	svc := NewHiddenService()
 	if err := server.NewStdioServer(NewServer(svc)).Listen(context.Background(), os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "browser-use mcp:", err)
 		return 1

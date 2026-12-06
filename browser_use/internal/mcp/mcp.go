@@ -39,10 +39,18 @@ type appClient interface {
 type Service struct {
 	ensureMu sync.Mutex
 	client   appClient
+	// hidden makes an app this service starts keep its window hidden. stdio
+	// sets it: the MCP client is usually a background agent, and a browser
+	// window appearing on the user's desktop is a surprise, not a feature.
+	// An already-running app is reused untouched either way.
+	hidden bool
 }
 
 // NewService returns an empty service.
 func NewService() *Service { return &Service{} }
+
+// NewHiddenService returns a service that starts the app with its window hidden.
+func NewHiddenService() *Service { return &Service{hidden: true} }
 
 // ensure returns a healthy app client, starting/reusing the app as needed.
 func (s *Service) ensure(ctx context.Context) (appClient, error) {
@@ -58,7 +66,13 @@ func (s *Service) ensure(ctx context.Context) (appClient, error) {
 	}
 	start, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	c, err := cli.Ensure(start)
+	var c *cli.Client
+	var err error
+	if s.hidden {
+		c, err = cli.EnsureHidden(start)
+	} else {
+		c, err = cli.Ensure(start)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -44,7 +44,12 @@ type App struct {
 
 // Run starts the GUI and its control server. initialURL is opened in the
 // first tab; empty means the configured default.
-func Run(cfg config.Config, initialURL string) error {
+//
+// hidden creates the window without showing it: the control server, the tabs
+// and the tray icon all work as usual, and the tray's 显示窗口 brings the window
+// back. Callers that only need the API (a background stdio MCP session, say)
+// pass true so nothing pops up on the user's desktop.
+func Run(cfg config.Config, initialURL string, hidden bool) error {
 	mygo.App.SetName(config.AppName)
 	mygo.App.SetVersion(version.Version)
 	applyProxySettings(cfg.Proxy)
@@ -96,6 +101,7 @@ func Run(cfg config.Config, initialURL string) error {
 			BackgroundColor: "light-dark(#F8F8F8, #000000)",
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  40,
+			Hidden:          hidden,
 			Content:         ui.View(a.view),
 		})
 		applyIcon(a.win)
@@ -122,7 +128,8 @@ func Run(cfg config.Config, initialURL string) error {
 				log.Printf("browser-use: first tab: %v", err)
 			}
 		}
-		if a.restore != nil && a.restore.Maximized {
+		// Maximize() shows the window, which would undo Hidden.
+		if a.restore != nil && a.restore.Maximized && !hidden {
 			a.win.Maximize()
 		}
 		a.restore = nil

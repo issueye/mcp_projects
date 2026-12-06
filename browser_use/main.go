@@ -30,6 +30,7 @@ func main() {
 	cfg := config.Load()
 	fs := flag.NewFlagSet("browser-use", flag.ContinueOnError)
 	serve := fs.Bool("serve", false, "start the GUI and the control server")
+	hidden := fs.Bool("hidden", false, "create the window without showing it (the tray icon still shows it)")
 	noRestore := fs.Bool("no-restore", false, "do not restore the previous tabs")
 	url := fs.String("url", "", "open this URL in the first tab")
 	port := fs.Int("port", 0, "control server port (0 chooses one)")
@@ -48,7 +49,7 @@ func main() {
 		cfg.Session.Restore = false
 	}
 	cfg.Server.Port = *port
-	if err := app.Run(cfg, *url); err != nil {
+	if err := app.Run(cfg, *url, *hidden); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -49,7 +49,21 @@ func (c *Client) Call(ctx context.Context, name string, args any) (json.RawMessa
 	return c.call(ctx, name, args)
 }
 
+// healthTimeout 是单次 /v1/health 探测的上限。
+//
+// 探测只是存活判断，绝不能吃掉调用方的整个预算：runtime.json 可能指向一个已经
+// 崩溃但端口仍被占用、或被防火墙 DROP 的旧实例，此时 http.Client 的 320s 超时与
+// 外层 ctx 谁先到都不确定。旧实现直接把外层 ctx 交给 health，单次探测能一直阻塞
+// 到 ctx 耗尽，ensure 的重试循环一次都跑不到 —— 这就是 stdio 连接「超时」的根因。
+const healthTimeout = 2 * time.Second
+
+// startupWait 是等待后台实例就绪的上限。mcp.Service.ensure 给的是 30s 预算，
+// 旧实现内层写死 20s，会在调用方还剩 10s 时提前放弃。
+const startupWait = 30 * time.Second
+
 func (c *Client) health(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, healthTimeout)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v1/health", nil)
 	if err != nil {
 		return err
@@ -100,6 +114,16 @@ func Ensure(ctx context.Context) (*Client, error) {
 	return EnsureServe(ctx, 0)
 }
 
+// EnsureHidden is Ensure for callers that must not put a window on the user's
+// desktop: the stdio MCP server starts the app in the background, so the window
+// stays hidden (the tray icon still brings it back).
+//
+// Only an instance this call starts is hidden. An app that is already running
+// is reused as it is — its window belongs to whoever started it.
+func EnsureHidden(ctx context.Context) (*Client, error) {
+	return ensure(ctx, []string{"--serve", "--hidden"})
+}
+
 // EnsureServe starts the background HTTP instance if needed, optionally on a fixed port.
 //
 // 「HTTP 启动方式」就是 --serve：控制 API 可用、不动用户会话（不恢复也不保存标签页）。
@@ -132,19 +156,32 @@ func ensure(ctx context.Context, startArgs []string) (*Client, error) {
 	}
 	_ = cmd.Process.Release()
 
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(startupWait)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+
+	var lastErr error
 	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("waiting for browser-use was cancelled: %w", err)
+		}
 		if info, err := config.LoadRuntime(); err == nil {
 			c := newClient(info)
-			if err := c.health(ctx); err == nil {
+			herr := c.health(ctx)
+			if herr == nil {
 				return c, nil
 			}
+			lastErr = herr
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return nil, fmt.Errorf("waiting for browser-use was cancelled: %w", ctx.Err())
 		case <-time.After(150 * time.Millisecond):
 		}
+	}
+	if lastErr != nil {
+		return nil, fmt.Errorf("browser-use did not start; last health probe failed: %v; run it once to see the window", lastErr)
 	}
 	return nil, fmt.Errorf("browser-use did not start; run it once to see the window")
 }
