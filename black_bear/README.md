@@ -128,7 +128,8 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
 
 ## 桌面管理台
 
-窗口 1280×800：标题栏（品牌 + 名称 + 搜索 + 刷新）、左侧可折叠导航、中间列表、右侧详情。
+窗口 1280×800：标题栏（b.ear 品牌标志 + 名称 + 搜索 + 刷新）、左侧可折叠导航、中间列表、右侧详情。
+标志在浅色主题用墨块版、深色主题用纸块版（`internal/app/brandicon-*.png`，编译进二进制）。
 视觉是「墨 · 纸」黑白主题：每帧先 `appTheme.Apply(c)`（`internal/app/theme.go` 把 Lobe Token
 整体灰度化，再用墨/纸数值覆盖主色、文本、描边），底部状态条是唯一一块反白的墨条；
 控件与颜色仍只从 `theme.TokensOf(c)` 与 lobe-mygo 组件取，不自绘色板（深色模式同样只有灰阶）。
@@ -323,7 +324,7 @@ black_bear/
 │   ├── probe/               # MCP 连接探测与工具调用
 │   ├── gateway/             # 配置组网关:聚合成员工具 + /mcp/{组名} 双传输端点
 │   ├── mcp/                 # 自身 MCP server(server.go / toolset.go / run.go)
-│   └── app/                 # mygo + lobe-mygo 管理台（tray.go / trayicon.png）
+│   └── app/                 # mygo + lobe-mygo 管理台（tray.go / brandicon-*.png）
 └── .agents/skills/black-bear/SKILL.md
 ```
 

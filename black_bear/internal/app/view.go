@@ -121,9 +121,13 @@ func (a *App) titleBar(c *ui.Context, tk *theme.Tokens) {
 	})
 }
 
-// brandMark 是窗口左上角的"bb"字标：墨块 + 纸字，和小熊爪图标同义，
-// 但在 24px 见方里更清晰（设计稿 v1.2 起的画法）。
+// brandMark 是窗口左上角的 b.ear 标志。浅色主题用墨块版，深色主题用纸块版；
+// 两个内嵌 PNG 解码失败时退回原来的 "bb" 墨块文字，保证界面不空。
 func (a *App) brandMark(c *ui.Context, tk *theme.Tokens) {
+	if bmp := brandBitmap(tk); bmp != nil {
+		ui.Image(c, bmp).Size(30, 30)
+		return
+	}
 	ui.Row(c).Size(26, 26).Radius(6).Background(tk.Primary).Center().Children(func() {
 		ui.Text(c, "bb").FontSize(11).FontWeight(600).TextColor(tk.PrimaryForeground)
 	})
