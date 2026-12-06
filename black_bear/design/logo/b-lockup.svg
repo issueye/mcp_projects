@@ -1,0 +1,16 @@
+<svg width="640" height="256" viewBox="0 0 640 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>black_bear — Den Key lockup (wordmark placeholder)</title>
+  <desc>Symbol plus a provisional Segoe UI Semibold wordmark; type study and outlines are pending.</desc>
+  <g transform="translate(32 48) scale(0.625)">
+    <g fill="#111111">
+      <rect x="48" y="60" width="160" height="152" rx="52"/>
+      <circle cx="78" cy="70" r="26"/>
+      <circle cx="178" cy="70" r="26"/>
+    </g>
+    <g fill="#F7F7F5">
+      <circle cx="128" cy="128" r="24"/>
+      <path d="M116 133H140V172C140 181 135 186 128 186C121 186 116 181 116 172Z"/>
+    </g>
+  </g>
+  <text x="224" y="156" font-family="Segoe UI, Inter, sans-serif" font-size="64" font-weight="600" letter-spacing="0.5" fill="#111111">black_bear</text>
+</svg>

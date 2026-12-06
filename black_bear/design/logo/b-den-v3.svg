@@ -1,0 +1,12 @@
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>black_bear — Den Key</title>
+  <g fill="#111111">
+    <rect x="48" y="60" width="160" height="152" rx="52"/>
+    <circle cx="78" cy="70" r="26"/>
+    <circle cx="178" cy="70" r="26"/>
+  </g>
+  <g fill="#F7F7F5">
+    <circle cx="128" cy="128" r="24"/>
+    <path d="M116 133H140V172C140 181 135 186 128 186C121 186 116 181 116 172Z"/>
+  </g>
+</svg>

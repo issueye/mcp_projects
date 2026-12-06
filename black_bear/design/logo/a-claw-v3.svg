@@ -1,0 +1,9 @@
+<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <title>black_bear — Claw Stamp</title>
+  <rect x="16" y="16" width="224" height="224" rx="48" fill="#111111"/>
+  <g transform="rotate(-30 128 128)">
+    <path d="M20 0L40 20 30 122C29 136 26 145 20 151 14 145 11 136 10 122L0 20Z" fill="#F7F7F5" transform="translate(60 46)"/>
+    <path d="M20 0L40 20 30 122C29 136 26 145 20 151 14 145 11 136 10 122L0 20Z" fill="#F7F7F5" transform="translate(108 36) scale(1 1.12)"/>
+    <path d="M20 0L40 20 30 122C29 136 26 145 20 151 14 145 11 136 10 122L0 20Z" fill="#F7F7F5" transform="translate(156 46)"/>
+  </g>
+</svg>

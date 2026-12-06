@@ -1,0 +1,41 @@
+{
+  "brand": "black_bear",
+  "tagline": "Agent tools, kept local.",
+  "brief": "A local-first Windows console for MCP servers and Agent SKILLs. It should feel like a quiet, exact den for the tools an agent uses — private by default, ordered, and built for people who keep their stack on their own machine.",
+  "adjectives": ["quiet", "precise", "private", "dependable"],
+  "criteria": "Distinct from gear, plug and cloud marks; readable at 16 px; one-colour-first; feels like a den, not a cute mascot.",
+  "industry": "software",
+  "mockups": ["readme", "app-icon", "website", "terminal", "sticker", "social"],
+  "nav": ["MCP", "SKILL", "Groups"],
+  "brand_color": "#111111",
+  "tile_color": "#111111",
+  "greyscale": true,
+  "final": true,
+  "designer": "black_bear",
+  "round": 1,
+  "concepts": [
+    {
+      "name": "b.ear",
+      "symbol": "blackbear-symbol.svg",
+      "lockup": "blackbear-lockup-horizontal.svg",
+      "stacked": "blackbear-lockup-stacked.svg",
+      "avatar": "blackbear-appicon.svg",
+      "symbol_on_tile": "blackbear-appicon.svg",
+      "symbol_on_dark": "variants/blackbear-white.svg",
+      "lockup_on_dark": "variants/blackbear-lockup-horizontal-white.svg",
+      "stacked_on_dark": "variants/blackbear-lockup-stacked-white.svg",
+      "idea": "A lowercase b inside a bear-eared ink tile: initial, den and keyhole in one mark.",
+      "rationale": [
+        "The b survives 16 px; the ears carry the bear without a mascot face.",
+        "The solid tile is an app icon by construction; no extra container needed.",
+        "The counter doubles as a keyhole: local access, local data."
+      ]
+    }
+  ],
+  "recommendation": "b.ear — the smallest mark that still reads as both a letter and a den; the horizontal lockup extends it without adding another idea.",
+  "next_steps": [
+    "Approve geometry and wordmark spacing.",
+    "Wire the app icon and favicon set into the Windows build and site.",
+    "Keep the one-colour hollow-b version as the print and favicon master."
+  ]
+}
