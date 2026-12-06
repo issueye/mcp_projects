@@ -30,6 +30,7 @@ stdio MCP server，两处共用同一套数据目录、同一个自建库、同�
 ```
 
 直接 `go build`/`go run` 也可以，但产物带控制台窗口；发布形态请用 `build.bat`。
+关闭主窗口默认隐藏到托盘，进程与 8790 网关继续运行；真正退出请用托盘菜单的「退出 black_bear」。
 
 Windows 图标与版本信息由 `assets/icon.ico` + `assets/icon.rc` 生成；编译好的
 `rsrc_windows_amd64.syso` 已随仓库提供，`go build` 会自动把它链接进 exe。只有改动图标/版本时
@@ -169,6 +170,8 @@ description: 处理 PDF 的规范；当任务涉及 PDF 拆分/合并/提取时�
 - **设置**：`mcpFiles` / `skillRoots` / `searchRoots` / 「超时与深度」分组卡片；保存与放弃在页头，
   草稿有改动时显示「未保存」标签，「放弃修改」随之启用；保存后立即按新配置重扫。
   上次扫描出过问题时多一张「扫描问题」卡片（见下）。
+- **托盘**：主窗口点 X 默认隐藏到托盘，不退出进程；托盘菜单提供「显示窗口 / 隐藏窗口 /
+  退出 black_bear」。托盘图标与 b.ear app icon 相同，编译进二进制（`internal/app/trayicon.png`）。
 - **空状态**：没有数据或没有匹配项时给 `display.Empty` + 下一步按钮（重新扫描 / 去设置页 /
   去库页导入 / 清除筛选），不白屏。
 - **扫描问题不静默**：某个 mcp.json 坏了、条目因缺 id / transport 非法被跳过、skill 根不是目录
@@ -281,7 +284,8 @@ go test -short ./...       # 快速回归(跳过端到端)
 - 同目录下多个 `*.skill.md` 共享父目录名作 id，会互相覆盖（一个目录放一个 skill）。
 - 库文件并发写是 last-writer-wins（GUI 与 stdio server 同时写会丢更新）。
 - 备份只增不删：每次写库/导出都会留一份 `.bak-*`，目前没有保留上限，需要时手工清理。
-- 配置组网关随管理台进程启动：关掉窗口端点就消失；端口被占用时只报一条错误，管理台仍可用。
+- 配置组网关随管理台进程启动：退出进程端点才消失（关闭窗口只是隐藏到托盘）；端口被占用时
+  只报一条错误，管理台仍可用。
 - 网关没有鉴权，只靠"监听 `127.0.0.1` + 校验 Host 头"限制为本机可用；本机任何进程都能调用
   端点。给外网/容器用之前先加 Bearer。
 - 组端点的成员连接在启动时建立，成员**进程崩溃**后不会自动重连，需要停止端点再启动
@@ -319,7 +323,7 @@ black_bear/
 │   ├── probe/               # MCP 连接探测与工具调用
 │   ├── gateway/             # 配置组网关:聚合成员工具 + /mcp/{组名} 双传输端点
 │   ├── mcp/                 # 自身 MCP server(server.go / toolset.go / run.go)
-│   └── app/                 # mygo + lobe-mygo 管理台
+│   └── app/                 # mygo + lobe-mygo 管理台（tray.go / trayicon.png）
 └── .agents/skills/black-bear/SKILL.md
 ```
 

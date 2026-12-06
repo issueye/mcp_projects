@@ -178,6 +178,10 @@ type App struct {
 	draftPort  float64
 
 	win *mygo.Window
+
+	// 托盘与"隐藏到托盘"状态。tray 为 nil 时窗口关闭仍然退出，避免没有出口。
+	tray     *mygo.Tray
+	quitting bool
 }
 
 // New 构造管理台。deps 里必须带 Cfg / DataDir / Store;Scanned 与 Skills
@@ -232,6 +236,10 @@ func (a *App) pickDefaults() {
 // Run 打开窗口并进入事件循环。窗口尺寸取自 SPEC 第 6 节。
 func (a *App) Run() error {
 	mygo.App.SetName("black_bear")
+	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		// 真正退出（系统关机/托盘菜单）时不再拦截窗口关闭。
+		a.quitting = true
+	})
 	mygo.App.WhenReady(func() {
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:           "black_bear · MCP & SKILL 管理台",
@@ -244,7 +252,16 @@ func (a *App) Run() error {
 			BackgroundColor: "light-dark(#FAFAFA, #000000)",
 			Content:         ui.View(a.view),
 		})
+		a.win.OnClose(func(e *mygo.CloseEvent) {
+			// 有托盘时点 X 只隐藏窗口；退出走托盘菜单。
+			if a.quitting || a.tray == nil {
+				return
+			}
+			e.PreventDefault()
+			a.win.Hide()
+		})
 		a.startGateway()
+		a.startTray()
 	})
 	return mygo.App.Run()
 }
