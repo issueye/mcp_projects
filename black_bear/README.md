@@ -31,6 +31,17 @@ stdio MCP server，两处共用同一套数据目录、同一个自建库、同�
 
 直接 `go build`/`go run` 也可以，但产物带控制台窗口；发布形态请用 `build.bat`。
 
+Windows 图标与版本信息由 `assets/icon.ico` + `assets/icon.rc` 生成；编译好的
+`rsrc_windows_amd64.syso` 已随仓库提供，`go build` 会自动把它链接进 exe。只有改动图标/版本时
+才需要重新生成（需要 MinGW-w64 的 `windres`）：
+
+```powershell
+cd assets
+windres -i icon.rc -o ..\rsrc_windows_amd64.syso
+cd ..
+.\build.bat
+```
+
 ## 数据目录
 
 优先级：`-data <dir>` > 环境变量 `BLACK_BEAR_DATA` > `<UserHome>/.adago/black_bear`。
@@ -294,6 +305,11 @@ go test -short ./...       # 快速回归(跳过端到端)
 black_bear/
 ├── main.go                  # 子命令:mcp | version |(默认 GUI)
 ├── build.bat                # windowsgui 构建到 bin/
+├── assets/
+│   ├── icon.ico             # Windows 图标（16–256）
+│   └── icon.rc              # 图标 + 版本资源
+├── rsrc_windows_amd64.syso  # windres 产物，go build 自动链接
+├── design/logo/             # b.ear logo kit（SVG / 图标 / 规范 / 演示板）
 ├── internal/
 │   ├── model/               # 共享结构体(Issue / MCPServer / Skill)
 │   ├── config/              # 数据目录解析 + config.json 原子读写
