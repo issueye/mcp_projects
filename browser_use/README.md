@@ -334,9 +334,18 @@ handled by the library.
 - Every tool carries MCP risk hints (`readOnlyHint`, `destructiveHint`,
   `idempotentHint`, `openWorldHint` and a human title) so a host can auto-approve
   reads such as `status`/`snapshot`/`read`/`network` and ask before
-  `click`/`type`/`files`/`cookies`/`storage`.
+  `click`/`type`/`files`/`cookies`/`storage`. The hints are declared next to the
+  shared tool table (`internal/control/annotations.go`) and reach the wire
+  through the same `registerRawTool` path `computer-use` uses.
 - Tool failures stay `isError` results with the app's stable code/hint, and a
   single call is capped at 5 minutes (client cancellation still cancels it).
+  `browser-use` and `computer-use` share that error envelope (`code: message`
+  then `hint:`) and the `internal/mcp/toolset.go` registration plumbing.
+- Two MCP prompts are listed by `prompts/list`: `browser_inspect` (`url`,
+  optional `goal`) scripts a look-before-you-act pass, and `browser_extract`
+  (`url`, `fields`) prefers the JSON API behind the page over scraping. Both
+  render to plain text and need no app running; a client that ignores MCP
+  prompts simply never asks for them.
 
 - `tools/list` works without starting the GUI.
 - The first `tools/call` starts the app through the loopback API if needed.

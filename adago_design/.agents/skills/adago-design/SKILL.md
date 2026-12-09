@@ -109,6 +109,15 @@ project_list / project_create          # 先拿到 project
 | `canvas_screenshot` | 画布/节点截图 | `node_id`、`scale` |
 | `canvas_url` | 画布地址与节点数 | — |
 
+## MCP 提示词（客户端支持 prompts 时优先用）
+
+| 提示词 | 参数 | 用途 |
+|---|---|---|
+| `design_screen` | `system`（必填）、`kind`、`brief` | 按体系生成一页：查 Token → 定画板 → 摆节点 → 走查 |
+| `design_review` | `project`、`focus` | 走查已有画布：Token 一致性、字体授权、图标契约，输出修正清单 |
+
+模板是纯文本、不建项目也不写画布；客户端不支持 prompts 时按下面的标准工作流自己走即可。
+
 ## 矩阵排版（canvas_layout：只写矩阵，不写坐标）
 
 多张稿的摆放用一张行 × 列的矩阵表达意图，列宽/行高/间距由引擎按节点真实尺寸

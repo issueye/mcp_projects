@@ -2,10 +2,13 @@
 
 package mcp
 
-// toolList describes the tools an agent lists and calls. Coordinates are
-// physical pixels of the virtual desktop, origin at the top-left corner of
-// the primary display, as screenshots report them.
-func toolList() []map[string]any {
+import "encoding/json"
+
+// toolSpecs describes the tools an agent lists and calls, in the raw map form
+// toolList serializes into the typed table MCP registers. Coordinates are
+// physical pixels of the virtual desktop, origin at the top-left corner of the
+// primary display, as screenshots report them.
+func toolSpecs() []map[string]any {
 	coord := "Physical pixels of the virtual desktop, origin at the top-left corner of the primary display (negative to the left of it)."
 
 	return []map[string]any{
@@ -339,4 +342,30 @@ func toolList() []map[string]any {
 			},
 		},
 	}
+}
+
+// toolList 是本包对外的工具表：名字、描述、已序列化好的 inputSchema 与 MCP 风险
+// 标注。形状与 browser-use 的 control.Tools 一致，NewServer 因此只有一条注册
+// 循环，两个 Windows 模块的 MCP 层可以逐行对照。
+func toolList() []Tool {
+	specs := toolSpecs()
+	out := make([]Tool, 0, len(specs))
+	for _, spec := range specs {
+		name, _ := spec["name"].(string)
+		desc, _ := spec["description"].(string)
+		if name == "" {
+			continue
+		}
+		schema, err := json.Marshal(spec["inputSchema"])
+		if err != nil {
+			continue
+		}
+		out = append(out, Tool{
+			Name:        name,
+			Description: desc,
+			Schema:      schema,
+			Annotations: annotationsOf(name),
+		})
+	}
+	return out
 }

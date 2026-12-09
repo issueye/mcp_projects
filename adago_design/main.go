@@ -183,8 +183,8 @@ func runHeadlessServe(ctx context.Context, cfg *config.Config, openBrowser bool)
 // 聚焦原生窗口，失败才退回浏览器。
 func withHTTPMCP(cfg *config.Config, focus func() bool) app.Option {
 	return app.WithMCP(func(s *app.Server) http.Handler {
-		log.Printf("MCP(HTTP) 已就绪: %s/mcp", s.BaseURL)
-		return mcp.NewHTTPHandler(mcp.Deps{
+		log.Printf("MCP(HTTP) 已就绪: %s/mcp（探活 /healthz）", s.BaseURL)
+		return mcp.NewHTTPHandler(mcp.NewServer(mcp.Deps{
 			Store:    s.Store(),
 			Tasks:    s.Tasks(),
 			BaseURL:  func() string { return s.BaseURL },
@@ -196,7 +196,7 @@ func withHTTPMCP(cfg *config.Config, focus func() bool) app.Option {
 				}
 				return openbrowser.Open(url)
 			},
-		})
+		}))
 	})
 }
 

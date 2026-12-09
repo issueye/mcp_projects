@@ -26,6 +26,12 @@ func runMCP(args []string) error {
 	if v, ok := flagValue(args, "token"); ok {
 		token = v
 	}
+	// MCP HTTP 的 Bearer 鉴权是独立的、默认关闭：--token 是转发给本地 API 的
+	// token，不能拿来保护 MCP 端点，否则 ada-go 的现有配置会被一刀切断。
+	mcpToken := os.Getenv("COMPUTER_USE_MCP_TOKEN")
+	if v, ok := flagValue(args, "mcp-token"); ok {
+		mcpToken = v
+	}
 	if !healthy(base, token) {
 		if flagBool(args, "spawn") {
 			if err := spawnApp(base); err != nil {
@@ -42,7 +48,7 @@ func runMCP(args []string) error {
 				port = n
 			}
 		}
-		return mcp.New(base, token, version).ServeHTTP(fmt.Sprintf("127.0.0.1:%d", port))
+		return mcp.New(base, token, version).ServeHTTP(fmt.Sprintf("127.0.0.1:%d", port), mcpToken)
 	}
 	return mcp.New(base, token, version).Serve(os.Stdin, os.Stdout)
 }

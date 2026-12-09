@@ -27,8 +27,11 @@ func NewServer(engine *memory.Engine) *server.MCPServer {
 			"回答问题前若可能已有相关记忆，先用 memory_search 召回；"+
 			"scope 用于隔离不同用户或项目的记忆，默认 'default'。"),
 		server.WithRecovery(),
+		// 提示词是静态模板，从不变化，不需要 prompts/list_changed 通知。
+		server.WithPromptCapabilities(false),
 	)
 	registerTools(srv, engine)
+	registerPrompts(srv)
 	return srv
 }
 

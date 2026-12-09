@@ -5,17 +5,49 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
 
+// ToolAnnotations 是 MCP 协议里 Tool.annotations 的映射：宿主据此自动放行只读
+// 工具、对破坏性工具二次确认。它声明在工具表旁边（HTTP / MCP / CLI 共用同一份
+// 描述），这里只负责原样转成 mcp-go 的注解，不另立一套语义。
+type ToolAnnotations struct {
+	Title       string
+	ReadOnly    bool
+	Destructive bool
+	Idempotent  bool
+	OpenWorld   bool
+}
+
 // Tool 是工具声明。Name/Description 给模型看；Schema 可选，留空时由 In 的
 // json/jsonschema tag 推导，非空时按手写 JSON Schema 注册（与 HTTP 工具表共用）。
+// Annotations 可选，nil 时按协议缺省（非只读、可破坏）对待。
 type Tool struct {
 	Name        string
 	Description string
 	Schema      json.RawMessage
+	Annotations *ToolAnnotations
+}
+
+// withAnnotations 把工具表里的风险标注装到 mcp-go 的 Tool 上；返回新值，
+// 调用方不必关心指针别名。
+func withAnnotations(tool mcpgo.Tool, ann *ToolAnnotations) mcpgo.Tool {
+	if ann == nil {
+		return tool
+	}
+	readOnly, destructive := ann.ReadOnly, ann.Destructive
+	idempotent, openWorld := ann.Idempotent, ann.OpenWorld
+	tool.Annotations = mcpgo.ToolAnnotation{
+		Title:           ann.Title,
+		ReadOnlyHint:    &readOnly,
+		DestructiveHint: &destructive,
+		IdempotentHint:  &idempotent,
+		OpenWorldHint:   &openWorld,
+	}
+	return tool
 }
 
 // Handler 是四个 MCP 服务统一的强类型工具签名：入参由框架按 In 的 JSON
@@ -40,6 +72,7 @@ func registerMCPTool[In, Out any](s *server.MCPServer, t *Tool, h Handler[In, Ou
 	if len(t.Schema) > 0 {
 		tool.RawInputSchema = t.Schema
 	}
+	tool = withAnnotations(tool, t.Annotations)
 	s.AddTool(tool, func(ctx context.Context, req mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		var in In
 		if err := req.BindArguments(&in); err != nil {
@@ -54,9 +87,11 @@ func registerMCPTool[In, Out any](s *server.MCPServer, t *Tool, h Handler[In, Ou
 }
 
 // registerRawTool 注册一个完全手写 JSON Schema 的工具（browser-use /
-// computer-use 的工具表与本地 HTTP API 共用同一份 schema）。
+// computer-use 的工具表与本地 HTTP API 共用同一份 schema）。Annotations 非空时
+// 一并下发风险标注；两个 Windows 模块因此只需要这一条注册路径。
 func registerRawTool(s *server.MCPServer, t *Tool, h server.ToolHandlerFunc) {
-	s.AddTool(mcpgo.NewToolWithRawSchema(t.Name, t.Description, t.Schema), h)
+	tool := mcpgo.NewToolWithRawSchema(t.Name, t.Description, t.Schema)
+	s.AddTool(withAnnotations(tool, t.Annotations), h)
 }
 
 // withStructured 把强类型输出序列化进 structuredContent，保留 handler 自己写的
@@ -76,6 +111,28 @@ func withStructured[Out any](res *mcpgo.CallToolResult, out Out) *mcpgo.CallTool
 	}
 	res.StructuredContent = structured
 	return res
+}
+
+// registerPrompt 注册一个"参数 → 一段文字"的 MCP 提示词模板（prompts/list /
+// prompts/get）。p 由调用方声明（名字、说明、参数）；build 拿到 prompts/get 的
+// arguments 渲染文本，返回空串表示缺少必填参数——提示词没有工具的 isError 语义，
+// 参数不全按协议错误拒绝，客户端会把它当成本次取词失败。
+//
+// 提示词只描述"该按什么顺序用工具"，不执行任何动作，因此不需要注入 Store/Engine。
+func registerPrompt(srv *server.MCPServer, p mcpgo.Prompt, build func(args map[string]string) string) {
+	srv.AddPrompt(p, func(ctx context.Context, req mcpgo.GetPromptRequest) (*mcpgo.GetPromptResult, error) {
+		text := strings.TrimSpace(build(req.Params.Arguments))
+		if text == "" {
+			return nil, fmt.Errorf("prompt %s: missing required arguments", p.Name)
+		}
+		desc := p.Description
+		if desc == "" {
+			desc = p.Name
+		}
+		return mcpgo.NewGetPromptResult(desc, []mcpgo.PromptMessage{
+			mcpgo.NewPromptMessage(mcpgo.RoleUser, mcpgo.NewTextContent(text)),
+		}), nil
+	})
 }
 
 // textResult 构造纯文本工具结果。

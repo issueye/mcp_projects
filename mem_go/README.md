@@ -104,6 +104,18 @@ export MEM_EMBEDDING_MODEL="text-embedding-3-small"
 | `memory_forget` | 语义遗忘：删除与描述相似的内容 | `query`、`threshold`、`limit`、`scope` |
 | `memory_stats` | 统计总数、类型/命名空间分布等 | — |
 
+## MCP 提示词（2 个）
+
+`prompts/list` 可列出、`prompts/get` 取回成消息；纯文本模板，不读写记忆库：
+
+| 提示词 | 参数 | 用途 |
+|---|---|---|
+| `memory_recall` | `question`（必填）、`scope` | 回答前先多角度 `memory_search` 召回，只引用相关条目并标来源 |
+| `memory_capture` | `topic`（必填）、`scope` | 从对话里提炼稳定事实/偏好，先去重再 `memory_store` |
+
+客户端需支持 MCP prompts 才能列出它们；不支持时按原有工具调用即可。
+
+
 ## 环境变量
 
 | 变量 | 说明 | 默认值 |

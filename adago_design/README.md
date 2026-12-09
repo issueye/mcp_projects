@@ -406,6 +406,15 @@ mygo 单实例锁之后运行；命中「无窗口实例」时窗口进故障卡
 项目没稿时复用 `empty_project`）。
 项目 PDF 端点另用 `empty_project` / `pdf_unavailable` / `pdf_failed`（见上一节）。
 
+### MCP 提示词（2 个）
+
+`prompts/list` 可列出、`prompts/get` 取回成消息；纯文本模板，不建项目也不写画布：
+
+| 提示词 | 参数 | 用途 |
+|---|---|---|
+| `design_screen` | `system`（必填）、`kind`、`brief` | 按指定体系生成一页：查 Token → 定画板 → 摆节点 → 走查 |
+| `design_review` | `project`、`focus` | 走查已有画布：Token 一致性、字体授权、图标契约，输出可执行修正清单 |
+
 ## 接入 ada-go（stdio）
 
 `.adago/mcp.json`（或 `~/.adago/mcp.json`）：
@@ -463,6 +472,9 @@ DSH）。ada-go 侧同一端点写成 `"transport": "http", "url": ".../mcp"` �
 
 端点为无状态实现，所以 `GET /mcp`（旧 HTTP+SSE）与 `DELETE /mcp`（结束会话）
 都返回 405；客户端不需要处理 `Mcp-Session-Id`。
+
+另有 `GET <BaseURL>/healthz` 供进程探活（`{"ok":true,"app":"adago-design","transport":"mcp-http"}`，
+不鉴权、不建会话），与 `browser_use` / `computer_use` 的 MCP HTTP 端点同形。
 
 ## 检查模式（蓝湖式元素标注 + 双元素关联）
 

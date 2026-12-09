@@ -228,6 +228,37 @@ Invoke-RestMethod -Method Post "http://127.0.0.1:7331/v1/mask" -ContentType appl
 - `computer-use mcp`：stdio（Claude Desktop、IDE 等按进程启动的客户端）；
 - `computer-use mcp --http [--port 8767]`：无状态 Streamable HTTP，端点为
   `http://127.0.0.1:<port>/mcp`（另有 `/healthz`）；每个请求独立，不需要会话 ID。
+- `--mcp-token <token>`（或 `COMPUTER_USE_MCP_TOKEN`）给 `/mcp` 加 Bearer 鉴权，
+  `/healthz` 不鉴权——与 `browser-use` 的 MCP HTTP 同一套实现。**默认关闭**：
+  `--token` 是转发给本地 API 的凭据，两者不要混用；需要给 MCP 端点加锁时显式传
+  `--mcp-token`。
+
+MCP 层与 `browser-use` 共用同一套底层（`internal/mcp/toolset.go` 四个模块同源）：
+
+- **风险标注**：每个工具在 `internal/mcp/annotations.go` 声明 `readOnlyHint` /
+  `destructiveHint` / `idempotentHint` / `openWorldHint` 与人类可读标题，随
+  `tools/list` 下发。只读（`screen_info`、`screenshot`、`list_windows`、`mask_preview`、
+  `list_macros`、`macro_script`、`wait`）可被宿主自动放行；注入输入或改写剪贴板/宏的
+  （`click`、`type`、`key`、`drag`、`clipboard`、`run_script`、`run_macro`、
+  `delete_macro`、`batch`）标记为破坏性，宿主应先确认。`TestToolAnnotations`
+  保证每个工具都有标注、且只读与破坏性互斥。
+- **失败映射**：工具失败一律是 `isError` 内容（不是 JSON-RPC error），文本形如
+  `app.conflict: the agent is paused; ...`，并附一行 `hint:`。稳定错误码：
+
+  | 错误码 | 含义 | 处理 |
+  |---|---|---|
+  | `app.unreachable` | 连不上本机 API | `computer-use run`，或 `mcp --spawn` |
+  | `app.unauthorized` | API 的 Bearer token 不对 | 对齐 `COMPUTER_USE_TOKEN` / `--token` |
+  | `app.not_found` | 路由不存在 | 代理与程序不是同一版本，重新构建 |
+  | `app.conflict` | 当前状态不允许（暂停、`--no-mask`） | 按 hint 恢复状态后重试 |
+  | `app.failed` | API 明确拒绝 | 按正文修参数 / 状态 |
+  | `app.bad_response` | 回包不是合法 JSON | 同上，通常也是版本不一致 |
+  | `tool.invalid_arguments` | 参数不是 JSON 对象或缺必填项 | 按工具 schema 传参 |
+  | `tool.unknown` | 工具表与 dispatch 不同步 | 内部 bug，`go test ./internal/mcp` |
+
+- **结构化输出**：JSON 响应同时给出文本与 `structuredContent`（同一个对象），
+  截图除 `image` 内容块外还带 `width` / `height` / `media_type` 等坐标字段，
+  与 `browser-use` 的结果形状一致。
 
 HTTP 模式适合常驻客户端（如 ada-go 的 mcp-client）：
 
@@ -286,8 +317,17 @@ ada-go 走自己的 `mcp-client` 配置（工作区 `.adago/mcp.json` 或用户�
 | `mask` / `mask_preview` / `clear_mask` | 设置蒙板、预览蒙板、清除 |
 | `pause` / `resume` / `wait` | 暂停、继续、等待 |
 
+MCP 提示词（2 个，`prompts/list` 可列、`prompts/get` 取回成消息）：
+
+| 提示词 | 参数 | 用途 |
+|---|---|---|
+| `desktop_task` | `goal`（必填）、`constraints` | 按目标操作桌面：screen_info → screenshot grid → 逐步动作，每步复核 |
+| `desktop_inspect` | `window`（可选） | 只读观察：显示器、窗口、可点击矩形，不点不敲 |
+
+提示词只是纯文本模板（不依赖 App 运行），客户端需要支持 MCP prompts 才能列出它们。
+
 `tools/call` 返回内容里，截图是 MCP `image` 内容块 + 一段带映射公式的 `text`；
-其余是 JSON 文本。示例（stdin 一行一条消息）：
+其余是 JSON 文本，并同时给出同一对象的 `structuredContent`。示例（stdin 一行一条消息）：
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"x","version":"1"}}}

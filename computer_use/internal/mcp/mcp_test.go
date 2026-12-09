@@ -42,8 +42,8 @@ func TestEveryToolIsDispatched(t *testing.T) {
 		"outline_window": {"title": "x"},
 	}
 	seen := map[string]bool{}
-	for _, raw := range toolList() {
-		name, _ := raw["name"].(string)
+	for _, tool := range toolList() {
+		name := tool.Name
 		if name == "" {
 			t.Fatal("a tool has no name")
 		}

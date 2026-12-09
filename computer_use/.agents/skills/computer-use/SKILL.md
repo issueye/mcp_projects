@@ -86,6 +86,15 @@ screen_info                    # 显示器、指针、前台窗口、蒙板状�
 screenshot/state/cursor/windows/mask/clearMask/log/recordStart/recordStop/macroRun/
 macroList`。脚本最后表达式的值就是结果；`console.log` 与 `cu.log` 会作为输出返回。
 
+## MCP 提示词（客户端支持 prompts 时优先用）
+
+| 提示词 | 参数 | 用途 |
+|---|---|---|
+| `desktop_task` | `goal`（必填）、`constraints` | 把"看屏 → 截图读坐标 → 逐步操作 → 每步复核"的开局交给模型 |
+| `desktop_inspect` | `window`（可选） | 只读观察：显示器、窗口、可点击矩形，不点不敲 |
+
+模板是纯文本，不需要 App 在运行；客户端不支持 prompts 时按上面的工具顺序自己走即可。
+
 ## 关键约束与坑
 
 - **不要用逻辑坐标**：所有输入都是物理像素；高 DPI 下逻辑坐标会点偏。
@@ -100,15 +109,25 @@ macroList`。脚本最后表达式的值就是结果；`console.log` 与 `cu.log
   “the app is not running ... pass --spawn”。
 - 应用本地 HTTP API 默认 `127.0.0.1:7331`；MCP HTTP 端点默认
   `http://127.0.0.1:8767/mcp`（`--port` 可改）。设置 `COMPUTER_USE_TOKEN` 后，
-  MCP 代理会把 Bearer token 透传给 API。
+  MCP 代理会把 Bearer token 透传给 API。给 MCP 端点本身加锁用另一个开关
+  `--mcp-token` / `COMPUTER_USE_MCP_TOKEN`（默认关闭，与 API token 不是一回事），
+  开启后客户端请求 `/mcp` 必须带 `Authorization: Bearer <token>`，`/healthz` 不鉴权。
 
 ## 错误与排障
 
-工具失败以 `isError` 返回，文本里带原因：
+工具失败以 `isError` 返回，文本里有稳定错误码与一行 `hint`：
+
+| 错误码 | 处理 |
+|---|---|
+| `app.unreachable` | 先 `computer-use run`，或用 `mcp --spawn` |
+| `app.unauthorized` | MCP 代理的 token 与 `COMPUTER_USE_TOKEN` / `--token` 不一致 |
+| `app.not_found` / `app.bad_response` | 代理与程序版本不一致：用同一份源码重建 |
+| `app.conflict` | 程序当前状态不允许：检查是否 `pause`、是否 `--no-mask` |
+| `app.failed` | 按正文修参数或状态后重试 |
+| `tool.invalid_arguments` | 参数不是 JSON 对象或缺必填项：按工具 schema 传 |
 
 | 现象 | 处理 |
 |---|---|
-| `the app is not running at ...` | 先 `computer-use run`，或用 `mcp --spawn` |
 | 点不到/点偏 | 重新 `screen_info` + `screenshot grid`，确认物理像素坐标与显示器 |
 | 窗口不在前台 | `list_windows` 找 handle/title，再 `focus_window` |
 | 输入被拒绝 | 检查是否 `pause`、用户是否接管、是否以 `--read-only` 启动（`AllowInput=false`） |

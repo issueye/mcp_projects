@@ -64,10 +64,13 @@ func NewServer(d Deps) *server.MCPServer {
 			"字体必须来自 design_fonts 中 Commercial=true 的条目；每个预览都要声明画板。"+
 			"画布 URL 通过 canvas_url 获取；截图需要画布页已打开（原生窗口或浏览器）。"),
 		server.WithRecovery(),
+		// 提示词是静态模板，从不变化，不需要 prompts/list_changed 通知。
+		server.WithPromptCapabilities(false),
 	)
 	registerTools(srv, d)
 	registerCatalogTools(srv)
 	registerProjectTools(srv, d)
+	registerPrompts(srv)
 	return srv
 }
 

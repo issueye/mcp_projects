@@ -48,12 +48,12 @@ func postRPC(t *testing.T, url, body string) (*http.Response, []byte) {
 func TestHTTPMCPEndpointInitializeAndList(t *testing.T) {
 	cfg := &config.Config{Port: 0, DataDir: t.TempDir(), Theme: "light"}
 	srv, err := Start(context.Background(), cfg, WithMCP(func(s *Server) http.Handler {
-		return mcp.NewHTTPHandler(mcp.Deps{
+		return mcp.NewHTTPHandler(mcp.NewServer(mcp.Deps{
 			Store:   s.Store(),
 			Tasks:   s.Tasks(),
 			BaseURL: func() string { return s.BaseURL },
 			DataDir: cfg.DataDir,
-		})
+		}))
 	}))
 	if err != nil {
 		t.Fatal(err)

@@ -95,6 +95,15 @@ mem-go 是挂载在 MCP 上的长期记忆库：数据持久化在本地向量�
 
 可选过滤参数 `kind` / `tag` / `scope` 在 search、list、forget 中通用。
 
+## MCP 提示词（客户端支持 prompts 时优先用）
+
+| 提示词 | 参数 | 用途 |
+|---|---|---|
+| `memory_recall` | `question`（必填）、`scope` | 回答前多角度 `memory_search` 召回，只引用相关条目并标来源 |
+| `memory_capture` | `topic`（必填）、`scope` | 从对话提炼稳定事实/偏好，先去重再 `memory_store` |
+
+模板是纯文本、不读写记忆库；客户端不支持 prompts 时按上面第 1–3 节的流程自己走即可。
+
 ## 5. 排障
 
 - 工具不可用（`mcp__*memory*` 不存在）→ 检查 MCP 客户端配置是否指向 `bin/memmcp.exe`，构建方式与客户端配置见项目 `README.md`

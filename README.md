@@ -5,8 +5,18 @@
 
 > 四个 MCP 服务（`adago_design` / `browser_use` / `computer_use` / `mem_go`）统一使用
 > `github.com/mark3labs/mcp-go`，并遵循同一套 `internal/mcp` 目录约定：
-> `NewServer` 装配、`toolset.go` 里的 `Tool` / `registerMCPTool` / `registerRawTool`、
-> `textResult` / `imageResult` / `toolError` 结果 helper。
+> `NewServer` 装配、`toolset.go` 里的 `Tool` / `ToolAnnotations` /
+> `registerMCPTool` / `registerRawTool`、`textResult` / `imageResult` /
+> `toolError` 结果 helper。
+>
+> `browser_use` 与 `computer_use` 这两个手写 schema 的模块共用同一条注册路径与同一套
+> 传输形状：`Tool.Annotations` 下发 MCP 风险标注、`NewHTTPHandler(*server.MCPServer)`
+> 提供无状态 Streamable HTTP + `/healthz`、失败统一成 `isError` 的
+> `code: message` + `hint:` 信封、JSON 结果同时给 `structuredContent`。
+>
+> 四个服务还各带 2 个 MCP 提示词（`prompts/list` / `prompts/get`）：模板只描述
+> "按什么顺序用哪些工具"，渲染成纯文本、不执行动作也不依赖业务进程，因此在没有
+> App 运行时也能列出与取回；客户端不支持 prompts 时按普通工具调用即可。
 
 ```powershell
 # 只构建两个二进制
