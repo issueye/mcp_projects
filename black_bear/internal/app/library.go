@@ -44,6 +44,9 @@ func (a *App) libraryPage(c *ui.Context, tk *theme.Tokens) {
 				a.statCard(c, tk, "备份", a.libStats.Backups, lucide.History())
 			})
 
+			// 库内容：库里的 MCP / SKILL，右键编辑或移除。
+			a.libraryContentCard(c, tk)
+
 			// 导入
 			a.card(c, tk, lucide.Upload(), "导入",
 				"按 id 合并进库:库里没有则新增,已有则覆盖(旧库先备份)。", func() {
@@ -106,7 +109,7 @@ func (a *App) libraryPage(c *ui.Context, tk *theme.Tokens) {
 						}
 						for _, b := range shown {
 							b := b
-							ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+							ui.Row(c).Gap(10).AlignItems(ui.Center).ContextMenu(a.backupMenu(b)).Children(func() {
 								display.Text(c, unixLabel(b.ModifiedUnix), display.TextProps{
 									FontSize: 10, Type: display.TextSecondary, Rows: 1,
 								})

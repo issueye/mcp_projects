@@ -46,7 +46,7 @@ func (a *App) addDialog(c *ui.Context) {
 			OkText:     "保存",
 			CancelText: "取消",
 		}, func() {
-			a.addFormBody(c)
+			a.mcpFormBody(c, false)
 		})
 		if ok {
 			a.submitAdd()
@@ -64,22 +64,32 @@ func (a *App) addDialog(c *ui.Context) {
 	}
 }
 
-// addFormBody 是表单正文。
-func (a *App) addFormBody(c *ui.Context) {
+// mcpFormBody 是表单正文。edit=true 时由"编辑信息"复用：id 与保存目标是只读的，
+// 其余字段（传输、命令/URL、env、启用状态）与添加表单一致。
+func (a *App) mcpFormBody(c *ui.Context, edit bool) {
 	ui.Column(c).Gap(10).Children(func() {
-		display.Text(c, "保存到", display.TextProps{FontSize: 11, Type: display.TextSecondary})
-		ui.Checkbox(c, &a.addSaveToMCP, "写入 mcp.json（否则只进自建库）")
-		if a.addSaveToMCP {
-			field.Input(c, &a.addTarget, field.InputProps{Size: theme.Small, Placeholder: "目标 mcp.json 绝对路径"}).Grow(1)
-			display.Text(c, "写盘前会备份目标文件为 *.bak-<时间戳>。",
-				display.TextProps{FontSize: 10, Type: display.TextSecondary, Rows: 2})
+		if edit {
+			display.Text(c, "保存到", display.TextProps{FontSize: 11, Type: display.TextSecondary})
+			display.Text(c, a.editTarget, display.TextProps{
+				FontSize: 11, Code: true, Type: display.TextSecondary, Rows: 2,
+			})
+			display.Text(c, "id（不可修改：配置组按 id 引用）", display.TextProps{FontSize: 11, Type: display.TextSecondary})
+			display.Text(c, a.addID, display.TextProps{FontSize: 12, Code: true, Strong: true})
+		} else {
+			display.Text(c, "保存到", display.TextProps{FontSize: 11, Type: display.TextSecondary})
+			ui.Checkbox(c, &a.addSaveToMCP, "写入 mcp.json（否则只进自建库）")
+			if a.addSaveToMCP {
+				field.Input(c, &a.addTarget, field.InputProps{Size: theme.Small, Placeholder: "目标 mcp.json 绝对路径"}).Grow(1)
+				display.Text(c, "写盘前会备份目标文件为 *.bak-<时间戳>。",
+					display.TextProps{FontSize: 10, Type: display.TextSecondary, Rows: 2})
+			}
+
+			display.Text(c, "id（唯一，kebab-case）", display.TextProps{FontSize: 11, Type: display.TextSecondary})
+			field.Input(c, &a.addID, field.InputProps{Size: theme.Small, Placeholder: "my-server"})
 		}
 
-		display.Text(c, "id（唯一，kebab-case）", display.TextProps{FontSize: 11, Type: display.TextSecondary})
-		field.Input(c, &a.addID, field.InputProps{Size: theme.Small, Placeholder: "my-server"})
-
 		display.Text(c, "传输", display.TextProps{FontSize: 11, Type: display.TextSecondary})
-		ui.Segmented(c, &a.addTransIdx, "stdio", "Streamable HTTP")
+		ui.Segmented(c, &a.addTransIdx, "stdio", "HTTP", "SSE", "Streamable HTTP")
 
 		if a.addTransIdx == 0 {
 			display.Text(c, "命令", display.TextProps{FontSize: 11, Type: display.TextSecondary})
@@ -97,10 +107,14 @@ func (a *App) addFormBody(c *ui.Context) {
 			display.TextProps{FontSize: 11, Type: display.TextSecondary})
 		field.TextArea(c, &a.addEnv, field.TextAreaProps{MinRows: 2, MaxRows: 5, Placeholder: "TOKEN=xxx\nMEM_DB=D:\\mem\\mem_go.db"})
 
-		ui.Row(c).Gap(16).Children(func() {
-			ui.Checkbox(c, &a.addEnabled, "创建后启用")
-			ui.Checkbox(c, &a.addProbe, "保存后探测一次")
-		})
+		if edit {
+			ui.Checkbox(c, &a.addEnabled, "启用这个 server")
+		} else {
+			ui.Row(c).Gap(16).Children(func() {
+				ui.Checkbox(c, &a.addEnabled, "创建后启用")
+				ui.Checkbox(c, &a.addProbe, "保存后探测一次")
+			})
+		}
 
 		if a.addFormErr != "" {
 			feedback.Alert(c, "表单有误", feedback.AlertProps{Type: feedback.Error, Description: a.addFormErr})
@@ -136,8 +150,21 @@ func (a *App) parseAddForm() (model.MCPServer, error) {
 	}
 
 	srv := model.MCPServer{ID: id, Enabled: &a.addEnabled}
-	if a.addTransIdx == 0 {
-		srv.Transport = model.TransportStdio
+
+	// 表单的分段顺序与 transportIndex 对应：stdio / HTTP / SSE / Streamable HTTP。
+	transports := []string{
+		model.TransportStdio,
+		model.TransportHTTP,
+		model.TransportSSE,
+		model.TransportStream,
+	}
+	idx := a.addTransIdx
+	if idx < 0 || idx >= len(transports) {
+		idx = 0
+	}
+	srv.Transport = transports[idx]
+
+	if srv.Transport == model.TransportStdio {
 		srv.Command = strings.TrimSpace(a.addCommand)
 		if srv.Command == "" {
 			return model.MCPServer{}, fmt.Errorf("stdio 传输必须填命令")
@@ -148,10 +175,9 @@ func (a *App) parseAddForm() (model.MCPServer, error) {
 			}
 		}
 	} else {
-		srv.Transport = model.TransportStream
 		srv.URL = strings.TrimSpace(a.addURL)
 		if srv.URL == "" {
-			return model.MCPServer{}, fmt.Errorf("HTTP 传输必须填 URL")
+			return model.MCPServer{}, fmt.Errorf("%s 传输必须填 URL", srv.Transport)
 		}
 		if !strings.HasPrefix(srv.URL, "http://") && !strings.HasPrefix(srv.URL, "https://") {
 			return model.MCPServer{}, fmt.Errorf("URL 必须以 http:// 或 https:// 开头")

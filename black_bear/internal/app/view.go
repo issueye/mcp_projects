@@ -30,6 +30,8 @@ func (a *App) view(c *ui.Context) {
 	appTheme.Apply(c)
 	tk := theme.TokensOf(c)
 
+	// 右键菜单里的"复制"先记在 App 上，这里才拿到本帧的 Context。
+	a.flushCopy(c)
 	a.notify(c)
 
 	ui.Column(c).Fill().Background(tk.BgLayout).AlignItems(ui.Stretch).Children(func() {
@@ -41,7 +43,11 @@ func (a *App) view(c *ui.Context) {
 	// 弹窗与确认框画在最上层;Toast 再压在它们上面,保证"结果"能被看见。
 	a.callDialog(c)
 	a.addDialog(c)
+	a.editDialog(c)
 	a.groupDialog(c)
+	a.skillDialog(c)
+	a.promptDialog(c)
+	a.confirmDialog(c)
 	feedback.ToastHost(c, feedback.ToastHostProps{Placement: feedback.ToastBottomRight})
 }
 
@@ -133,7 +139,13 @@ func (a *App) brandMark(c *ui.Context, tk *theme.Tokens) {
 func (a *App) body(c *ui.Context, tk *theme.Tokens) {
 	ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
 		a.sideNav(c, tk)
-		ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch).Children(func() {
+		page := ui.Column(c).Grow(1).MinWidth(0).AlignItems(ui.Stretch)
+		// 页面级右键菜单挂在整页上：行自己带菜单时行内菜单胜出，
+		// 空白处（含空状态）右键则给出"添加/扫描/导入"等下一步。
+		if menu := a.pageMenu(); menu != nil {
+			page.ContextMenu(menu)
+		}
+		page.Children(func() {
 			switch a.activePage {
 			case pageMCP:
 				a.mcpPage(c, tk)
@@ -268,26 +280,22 @@ func (a *App) mcpPage(c *ui.Context, tk *theme.Tokens) {
 
 	area := layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical, Fade: true}, func() {
 		ui.Column(c).Padding(10, 14, 18, 14).Gap(6).Children(func() {
-			items := make([]display.ListItem, 0, len(list))
+			rows := make([]rowSpec, 0, len(list))
 			for _, s := range list {
 				desc := s.Transport + " · " + clipPath(endpoint(s), 72)
 				if s.SourceKind == model.SourceKindLibrary {
 					desc += " · 库副本"
 				}
-				items = append(items, display.ListItem{
+				rows = append(rows, rowSpec{
 					Key:         s.ID,
 					Label:       s.ID,
 					Description: desc,
 					Icon:        transportIcon(s),
 					Extra:       enabledLabel(s),
+					Menu:        a.mcpMenu(s),
 				})
 			}
-			if clicked := display.List(c, display.ListProps{
-				Items:   items,
-				Active:  a.selectedMCP,
-				Variant: display.ListOutlined,
-				Compact: true,
-			}); clicked != "" {
+			if clicked := a.listView(c, tk, rows, a.selectedMCP); clicked != "" {
 				a.selectedMCP = clicked
 				a.detailOpen = true
 			}
@@ -334,7 +342,7 @@ func (a *App) skillPage(c *ui.Context, tk *theme.Tokens) {
 
 	area := layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical, Fade: true}, func() {
 		ui.Column(c).Padding(10, 14, 18, 14).Gap(6).Children(func() {
-			items := make([]display.ListItem, 0, len(list))
+			rows := make([]rowSpec, 0, len(list))
 			for _, s := range list {
 				label, danger := issueSummary(s.Issues)
 				name := s.Name
@@ -345,21 +353,17 @@ func (a *App) skillPage(c *ui.Context, tk *theme.Tokens) {
 				if s.SourceKind == model.SourceKindLibrary {
 					desc += " · 库副本"
 				}
-				items = append(items, display.ListItem{
+				rows = append(rows, rowSpec{
 					Key:         s.ID,
 					Label:       name,
 					Description: desc,
 					Icon:        lucide.BookOpen(),
 					Extra:       label,
 					Danger:      danger,
+					Menu:        a.skillMenu(s),
 				})
 			}
-			if clicked := display.List(c, display.ListProps{
-				Items:   items,
-				Active:  a.selectedSk,
-				Variant: display.ListOutlined,
-				Compact: true,
-			}); clicked != "" {
+			if clicked := a.listView(c, tk, rows, a.selectedSk); clicked != "" {
 				a.selectedSk = clicked
 				a.detailOpen = true
 			}

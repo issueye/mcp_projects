@@ -116,6 +116,40 @@ type App struct {
 	libStats      store.Stats
 	libBackups    []store.Backup
 	libSkills     []model.Skill
+	libMCPs       []model.MCPServer
+
+	// 右键菜单里"复制"要等回到下一帧才能拿到 Context:先记下文本,
+	// 由 view 开头的 flushCopy 写剪贴板并弹 Toast。菜单函数本身不保存 *ui.Context。
+	copyPending string
+	copyLabel   string
+
+	// 编辑 MCP 弹窗(与添加表单共用 add* 字段,两种模式不会同时打开)
+	editOpen     bool
+	editOriginal model.MCPServer
+	editTarget   string
+	editConfirm  bool
+
+	// 编辑 SKILL.md 弹窗
+	skillOpen       bool
+	skillID         string
+	skillPath       string
+	skillText       string
+	skillErr        string
+	skillSourceKind string
+
+	// 需要用户填一个路径的通用弹窗(导入/导出)
+	promptOpen  bool
+	promptKind  string
+	promptID    string
+	promptValue string
+	promptErr   string
+
+	// 移除前的二次确认(菜单关闭后才弹,所以用字段而不是菜单里的局部变量)
+	confirmRemove       bool
+	confirmTitle        string
+	confirmDesc         string
+	confirmOK           string
+	confirmRemoveAction func()
 
 	// 配置组
 	groups     []model.Group
@@ -124,8 +158,9 @@ type App struct {
 	gwStatus   []gateway.Status
 	exportPath string
 
-	// 配置组新建弹层
+	// 配置组新建/编辑弹层
 	groupOpen       bool
+	groupEdit       bool
 	groupID         string
 	groupName       string
 	groupMembers    []string
@@ -556,8 +591,18 @@ func (a *App) refreshLibrary() {
 		a.libBackups = bs
 	}
 	if sk, err := a.deps.Store.ListSkills(""); err == nil {
+		// 库页"库内容"要按库来源处理:ListSkills 不写运行时字段,这里补上。
+		for i := range sk {
+			sk[i].SourceKind = model.SourceKindLibrary
+		}
 		a.libSkills = sk
 	}
+	if ms, err := a.deps.Store.ListMCPServers(""); err == nil {
+		a.libMCPs = ms
+	}
+	// 库内容变化后同步到 MCP / SKILL 两个页面的快照：导入或移除之后即使还没
+	// 重新扫描，列表与选中项也能立刻反映库里的条目。
+	a.mergeLibrary()
 }
 
 // ---- MCP 联调 --------------------------------------------------------------

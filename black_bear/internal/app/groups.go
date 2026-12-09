@@ -54,25 +54,21 @@ func (a *App) groupsPage(c *ui.Context, tk *theme.Tokens) {
 
 	area := layout.ScrollArea(c, layout.ScrollAreaProps{Direction: layout.Vertical, Fade: true}, func() {
 		ui.Column(c).Padding(10, 14, 18, 14).Gap(6).Children(func() {
-			items := make([]display.ListItem, 0, len(a.groups))
+			rows := make([]rowSpec, 0, len(a.groups))
 			for _, g := range a.groups {
 				st := a.groupStatus(g.ID)
 				label, danger := groupStateLabel(st)
-				items = append(items, display.ListItem{
+				rows = append(rows, rowSpec{
 					Key:         g.ID,
 					Label:       g.Name,
 					Description: fmt.Sprintf("%d 成员 · %d 工具 · /mcp/%s", len(g.Members), st.Tools, g.ID),
 					Icon:        lucide.Grid2X2(),
 					Extra:       label,
 					Danger:      danger,
+					Menu:        a.groupMenu(g),
 				})
 			}
-			if clicked := display.List(c, display.ListProps{
-				Items:   items,
-				Active:  a.groupSel,
-				Variant: display.ListOutlined,
-				Compact: true,
-			}); clicked != "" {
+			if clicked := a.listView(c, tk, rows, a.groupSel); clicked != "" {
 				a.groupSel = clicked
 				a.detailOpen = true
 			}
@@ -285,9 +281,21 @@ func (a *App) exportGroup(id string) {
 // openGroupForm 打开"新建配置组"表单。
 func (a *App) openGroupForm() {
 	a.groupOpen = true
+	a.groupEdit = false
 	a.groupID = ""
 	a.groupName = ""
 	a.groupMembers = nil
+	a.groupFormErr = ""
+	a.loadGroupCandidates()
+}
+
+// openGroupEdit 打开"编辑配置组"表单：id 只读，名称与成员可改，启用状态保留。
+func (a *App) openGroupEdit(g model.Group) {
+	a.groupOpen = true
+	a.groupEdit = true
+	a.groupID = g.ID
+	a.groupName = g.Name
+	a.groupMembers = append([]string(nil), g.Members...)
 	a.groupFormErr = ""
 	a.loadGroupCandidates()
 }
@@ -302,20 +310,31 @@ func (a *App) loadGroupCandidates() {
 	}
 }
 
-// groupDialog 画新建组表单。
+// groupDialog 画新建/编辑组表单。
 func (a *App) groupDialog(c *ui.Context) {
 	if !a.groupOpen {
 		return
 	}
+	title := "新建配置组"
+	okText := "创建并启动"
+	if a.groupEdit {
+		title = "编辑配置组 · " + a.groupID
+		okText = "保存"
+	}
 	ok := feedback.Modal(c, &a.groupOpen, feedback.ModalProps{
-		Title:      "新建配置组",
+		Title:      title,
 		Width:      540,
-		OkText:     "创建并启动",
+		OkText:     okText,
 		CancelText: "取消",
 	}, func() {
 		ui.Column(c).Gap(10).Children(func() {
-			display.Text(c, "组 id（URL 路径用，只允许小写字母/数字/-/_）", display.TextProps{FontSize: 11, Type: display.TextSecondary})
-			field.Input(c, &a.groupID, field.InputProps{Size: theme.Small, Placeholder: "daily"})
+			if a.groupEdit {
+				display.Text(c, "组 id（不可修改：端点路径按 id 暴露）", display.TextProps{FontSize: 11, Type: display.TextSecondary})
+				display.Text(c, a.groupID, display.TextProps{FontSize: 12, Code: true, Strong: true})
+			} else {
+				display.Text(c, "组 id（URL 路径用，只允许小写字母/数字/-/_）", display.TextProps{FontSize: 11, Type: display.TextSecondary})
+				field.Input(c, &a.groupID, field.InputProps{Size: theme.Small, Placeholder: "daily"})
+			}
 			display.Text(c, "名称", display.TextProps{FontSize: 11, Type: display.TextSecondary})
 			field.Input(c, &a.groupName, field.InputProps{Size: theme.Small, Placeholder: "日常"})
 			display.Text(c, "成员（来自自建库）", display.TextProps{FontSize: 11, Type: display.TextSecondary})
@@ -336,10 +355,18 @@ func (a *App) groupDialog(c *ui.Context) {
 					}
 				}
 			})
-			if a.groupFormErr != "" {
-				feedback.Alert(c, "创建失败", feedback.AlertProps{Type: feedback.Error, Description: a.groupFormErr})
+			if missing := a.missingGroupMembers(); len(missing) > 0 {
+				display.Text(c, "成员不在库里，保存后会显示为连接失败："+strings.Join(missing, ", "),
+					display.TextProps{FontSize: 10, Type: display.TextWarning, Rows: 2})
 			}
-			display.Text(c, "创建后会立即启动端点 /mcp/{id}。", display.TextProps{FontSize: 10, Type: display.TextSecondary})
+			if a.groupFormErr != "" {
+				feedback.Alert(c, "保存失败", feedback.AlertProps{Type: feedback.Error, Description: a.groupFormErr})
+			}
+			tail := "创建后会立即启动端点 /mcp/{id}。"
+			if a.groupEdit {
+				tail = "保存后会按新成员重建端点，旧会话失效。"
+			}
+			display.Text(c, tail, display.TextProps{FontSize: 10, Type: display.TextSecondary})
 		})
 	})
 	if ok {
@@ -347,7 +374,25 @@ func (a *App) groupDialog(c *ui.Context) {
 	}
 }
 
-// saveGroup 校验并落库；成功后同步网关。
+// missingGroupMembers 返回当前编辑的成员里、库中已不存在的 id。
+func (a *App) missingGroupMembers() []string {
+	if len(a.groupMembers) == 0 {
+		return nil
+	}
+	have := make(map[string]struct{}, len(a.groupCandidates))
+	for _, s := range a.groupCandidates {
+		have[strings.ToLower(s.ID)] = struct{}{}
+	}
+	var out []string
+	for _, m := range a.groupMembers {
+		if _, ok := have[strings.ToLower(m)]; !ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// saveGroup 校验并落库；成功后同步网关。编辑时保留原有启用状态。
 func (a *App) saveGroup() {
 	id := strings.TrimSpace(a.groupID)
 	if !model.ValidGroupID(id) {
@@ -355,7 +400,13 @@ func (a *App) saveGroup() {
 		a.groupOpen = true
 		return
 	}
-	g := model.Group{ID: id, Name: strings.TrimSpace(a.groupName), Members: a.groupMembers, Enabled: true}
+	enabled := true
+	if a.groupEdit {
+		if old, ok := a.findGroup(id); ok {
+			enabled = old.Enabled
+		}
+	}
+	g := model.Group{ID: id, Name: strings.TrimSpace(a.groupName), Members: a.groupMembers, Enabled: enabled}
 	if a.deps.Store != nil {
 		if err := a.deps.Store.UpsertGroup(g); err != nil {
 			a.groupFormErr = err.Error()
@@ -366,7 +417,11 @@ func (a *App) saveGroup() {
 	}
 	a.groupSel = id
 	a.groupFormErr = ""
-	a.succeed("已创建配置组 " + id)
+	msg := "已创建配置组 " + id
+	if a.groupEdit {
+		msg = "已保存配置组 " + id
+	}
+	a.succeed(msg)
 	a.syncGroups()
 }
 
